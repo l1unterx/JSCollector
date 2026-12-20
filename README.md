@@ -34,6 +34,12 @@ Every button is an icon. Hover one, or tab to it, to see its name. Numbers on a 
 
    Click a row to see every parameter with its examples, the last request, and the code where it was found. The search box filters by path or parameter name. The copy button copies the endpoints shown, one per line. Some values are never stored and show as `‹redacted›`: parameters named like passwords, tokens, keys, sessions or CSRF; JWT and bearer values; and token or hash segments in paths.
 
+8. To send one of those requests again, click a row and open the **Repeater** tab. It holds the request as raw HTTP, built from what was seen: the method, the path with IDs filled in, the headers and a body skeleton from the parameter names. Edit anything and press **Send**, or ⌘/Ctrl + Enter. The response, with its status, headers, timing and body, appears beside it.
+
+   The request is sent by the extension with `credentials: 'include'`, so **Chrome attaches the cookies it already holds for that site** and the request goes out as the session you are signed in with. The extension never reads, stores or rewrites a credential: `Cookie`, `Host`, `Origin` and `Referer` belong to the browser and cannot be typed in, and the editor says so. `Authorization`, `Content-Type`, `X-` and the rest are yours to edit.
+
+   Each endpoint keeps its own draft and its last response while the Dashboard is open; **Reset** rebuilds the request. Nothing a repeat sends or receives is written to the database, and repeats are not logged as traffic. `Set-Cookie` is not shown, because Chrome does not pass it to an extension. WebSocket endpoints cannot be replayed.
+
 ### Capture modes
 
 | Mode | How | Gets | Trade-off |
@@ -79,6 +85,7 @@ JSCollector/<site>/
 - `content.js`: DOM scan (`<script src>`, `<link>`, inline scripts, HTML regex sweep) plus a MutationObserver.
 - `lib/extract.js`: port of js.py's `htmlParser`/`extractUrls`, with patterns that are safe on large bundles.
 - `lib/endpoints.js`: endpoint discovery: turns live requests into endpoint records and scans scripts for API calls.
+- `lib/raw.js`: the Repeater's raw HTTP text: builds a request from an endpoint and parses an edited one back.
 - `lib/paths.js`, `lib/zip.js`, `lib/export.js`, `lib/db.js`, `lib/store.js`: storage, file naming and the ZIP writer.
 - `lib/dialog.js`: the confirmation dialog for **Clear everything** (instead of the browser's `confirm()`).
 - `popup.*`, `dashboard.*`, `offscreen.*`: the UI. Offscreen builds the ZIP, because service workers can't create blob URLs.

@@ -1,6 +1,7 @@
 import * as db from './lib/db.js';
 import { confirmDialog } from './lib/dialog.js';
 import { combineEndpoints, extractEndpoints, isSameSite } from './lib/endpoints.js';
+import { buildRequest, originOf, parseRequest } from './lib/raw.js';
 import { scriptPath } from './lib/paths.js';
 import { fetchAndStore } from './lib/store.js';
 import { formatBytes, isHttpUrl, limiter } from './lib/util.js';
@@ -35,6 +36,15 @@ let epSig = ''; // what epRows was built from, to skip needless rebuilds
 let epSeq = 0;
 const epCache = new Map(); // script id -> endpoints found in it
 let epCacheSite = null;
+
+// Repeater: edit one endpoint's request and send it again. Drafts and
+// responses stay in memory for as long as the page is open; nothing a repeat
+// sends or receives is written to the database.
+let pTab = 'details'; // which preview tab an endpoint opens on
+let repRow = null; // endpoint the repeater is editing
+let sending = false;
+const drafts = new Map(); // endpoint key -> edited request text
+const results = new Map(); // endpoint key -> { result, sent }
 
 /** Icon buttons keep their label in a tooltip (data-tip) and in aria-label. */
 function setTip(el, text) {
@@ -129,8 +139,26 @@ function mountDetail() {
   $('d-zip').onclick = () => zip(current);
   $('d-fetch').onclick = () => fetchMissing(current, false);
   $('d-retry').onclick = () => fetchMissing(current, true);
-  $('p-close').onclick = () => $('preview').classList.remove('open');
+  $('p-close').onclick = () => {
+    saveDraft();
+    $('preview').classList.remove('open');
+  };
   $('p-copy').onclick = () => navigator.clipboard.writeText($('p-code').dataset.full || $('p-code').textContent);
+  $('t-details').onclick = () => setPreviewTab('details');
+  $('t-repeater').onclick = () => setPreviewTab('repeater');
+  $('rp-send').onclick = sendRepeat;
+  $('rp-reset').onclick = resetRequest;
+  $('rp-copy').onclick = () => navigator.clipboard.writeText($('rp-res').dataset.full || $('rp-res').textContent);
+  $('rp-req').oninput = () => {
+    saveDraft();
+    checkRequest();
+  };
+  $('rp-req').onkeydown = (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      sendRepeat();
+    }
+  };
 }
 
 async function selectSite(site) {
@@ -139,6 +167,9 @@ async function selectSite(site) {
   mountDetail();
   $('d-site').textContent = site;
   $('preview').classList.remove('open');
+  repRow = null;
+  drafts.clear();
+  results.clear();
   previewRec = null;
   epSel = null;
   epRows = [];
@@ -300,6 +331,7 @@ async function preview(r, tr) {
   document.querySelectorAll('tr.row.sel').forEach((el) => el.classList.remove('sel'));
   tr.classList.add('sel');
   previewRec = r;
+  hideRepeater();
   $('preview').classList.add('open');
   $('p-title').textContent = r.url || scriptPath(r);
   const code = $('p-code');
@@ -381,6 +413,7 @@ function applyView() {
   document.querySelectorAll('.ep-only').forEach((el) => (el.hidden = !ep));
   $('f-text').placeholder = ep ? 'Filter endpoints and parameters…' : 'Search inside the downloaded JS…';
   $('preview').classList.remove('open');
+  hideRepeater();
   previewRec = null;
   epSel = null;
 }
@@ -608,6 +641,7 @@ function endpointDetails(r) {
 function showEndpoint(r, tr) {
   document.querySelectorAll('#ep-rows tr.sel').forEach((el) => el.classList.remove('sel'));
   tr.classList.add('sel');
+  if (repRow && repRow.key !== r.key) saveDraft();
   epSel = r.key;
   const text = endpointDetails(r);
   $('preview').classList.add('open');
@@ -616,6 +650,159 @@ function showEndpoint(r, tr) {
   code.dataset.full = text;
   code.textContent = text;
   code.scrollTop = 0;
+  $('p-tabs').hidden = false;
+  mountRepeater(r);
+  setPreviewTab(pTab);
+}
+
+/* --------------------------------------------------------------- repeater */
+
+/** Scripts have no repeater: put the preview back to a plain code pane. */
+function hideRepeater() {
+  saveDraft();
+  repRow = null;
+  $('p-tabs').hidden = true;
+  $('rep').classList.remove('on');
+  $('preview').classList.remove('wide');
+  $('p-code').hidden = false;
+  copyWrap().hidden = false;
+}
+
+/** The Copy button sits in a .tw tooltip wrapper: hide the wrapper, not just the button. */
+const copyWrap = () => $('p-copy').closest('.tw') || $('p-copy');
+
+function setPreviewTab(tab) {
+  pTab = tab === 'repeater' ? 'repeater' : 'details';
+  const on = pTab === 'repeater' && !!repRow;
+  $('t-details').classList.toggle('on', !on);
+  $('t-repeater').classList.toggle('on', on);
+  $('p-code').hidden = on;
+  copyWrap().hidden = on;
+  $('rep').classList.toggle('on', on);
+  $('preview').classList.toggle('wide', on);
+  if (on) $('rp-req').focus();
+}
+
+function saveDraft() {
+  if (repRow && $('rp-req')) drafts.set(repRow.key, $('rp-req').value);
+}
+
+function mountRepeater(r) {
+  repRow = r;
+  const ws = r.method === 'WS';
+  const draft = drafts.get(r.key);
+  $('rp-req').value = draft === undefined ? buildRequest(r, current) : draft;
+  $('rp-req').disabled = ws;
+  $('rp-req').scrollTop = 0;
+  const prev = results.get(r.key);
+  if (prev) showResponse(prev.result, prev.sent);
+  else clearResponse(ws ? 'WebSocket' : '');
+  checkRequest();
+}
+
+function resetRequest() {
+  if (!repRow) return;
+  drafts.delete(repRow.key);
+  $('rp-req').value = buildRequest(repRow, current);
+  checkRequest();
+  $('rp-req').focus();
+}
+
+/** Parse what is in the editor, report what is wrong or browser-controlled. */
+function checkRequest() {
+  const note = $('rp-note');
+  if (!repRow) return null;
+  if (repRow.method === 'WS') {
+    note.textContent = 'A WebSocket handshake cannot be replayed here.';
+    note.className = '';
+    $('rp-send').disabled = true;
+    return null;
+  }
+  const p = parseRequest($('rp-req').value, originOf(repRow, current));
+  if (p.error) {
+    note.textContent = p.error;
+    note.className = 'err';
+  } else {
+    note.className = '';
+    note.textContent = p.dropped.length ? `Set by the browser, not here: ${[...new Set(p.dropped)].join(', ')}` : '';
+  }
+  note.title = note.textContent;
+  $('rp-send').disabled = sending || !!p.error;
+  return p;
+}
+
+function clearResponse(why) {
+  $('rp-stat').textContent = why === 'WebSocket' ? 'Not repeatable' : 'No response yet';
+  $('rp-stat').className = '';
+  $('rp-meta').textContent = '';
+  const pre = $('rp-res');
+  pre.dataset.full = '';
+  pre.textContent =
+    why === 'WebSocket'
+      ? 'This endpoint was seen as a WebSocket. Its handshake upgrades the connection, so it cannot be replayed from here.'
+      : 'Send (or \u2318/Ctrl + Enter) replays this request.\n\nThe browser attaches the cookies it already holds for this site, so it goes out as the session you are signed in with. Cookie, Host, Origin and Referer are the browser\u2019s to set, so they are not editable above.\n\nAnything shown as \u2039redacted\u203a was never stored: fill those in yourself.';
+}
+
+function showResponse(res, sent) {
+  const stat = $('rp-stat');
+  const meta = $('rp-meta');
+  const pre = $('rp-res');
+  const L = [];
+  if (!res.ok) {
+    stat.textContent = 'Failed';
+    stat.className = 'serr';
+    meta.textContent = res.ms ? ` · ${res.ms} ms` : '';
+    L.push(sent, '', res.error);
+    if (/Failed to fetch/i.test(res.error || '')) L.push('', 'The request never completed: the host did not answer, the name did not resolve, or the certificate was rejected.');
+  } else if (res.kind === 'opaqueredirect') {
+    stat.textContent = 'Redirect';
+    stat.className = 's3';
+    meta.textContent = ` · ${res.ms} ms`;
+    L.push(sent, '', 'The server answered with a redirect. "Follow redirects" is off, and Chrome hides the status and Location of a redirect it is told not to follow.');
+  } else {
+    stat.textContent = `${res.status} ${res.statusText || ''}`.trim();
+    stat.className = `s${String(res.status)[0] || 'err'}`;
+    meta.textContent = ` · ${res.ms} ms · ${formatBytes(res.bytes)}`;
+    L.push(sent);
+    if (res.redirected) L.push(`(redirected to ${res.finalUrl})`);
+    L.push('');
+    for (const [k, v] of res.headers) L.push(`${k}: ${v}`);
+    L.push('', res.body || '(empty body)');
+    if (res.truncated) L.push('', `… shown up to 512 KB of ${formatBytes(res.bytes)}.`);
+    L.push('', 'Chrome does not pass Set-Cookie to an extension, so it is not listed above.');
+  }
+  const text = L.join('\n');
+  pre.dataset.full = text;
+  pre.textContent = text;
+  pre.scrollTop = 0;
+}
+
+async function sendRepeat() {
+  if (sending || !repRow) return;
+  const p = checkRequest();
+  if (!p || p.error) return;
+  sending = true;
+  $('rp-send').disabled = true;
+  $('rp-stat').textContent = 'Sending…';
+  $('rp-stat').className = '';
+  $('rp-meta').textContent = '';
+  const key = repRow.key;
+  const sent = `${p.method} ${p.url}`;
+  try {
+    const res = (await send({ type: 'repeat', method: p.method, url: p.url, headers: p.headers, body: p.body, follow: $('rp-follow').checked })) || {
+      ok: false,
+      error: 'The extension did not answer. Open chrome://extensions and reload it.',
+    };
+    results.set(key, { result: res, sent });
+    if (repRow && repRow.key === key) showResponse(res, sent);
+  } catch (e) {
+    const res = { ok: false, error: e.message || String(e) };
+    results.set(key, { result: res, sent });
+    if (repRow && repRow.key === key) showResponse(res, sent);
+  } finally {
+    sending = false;
+    checkRequest();
+  }
 }
 
 /** One line per endpoint: METHOD URL?query=&names=  body: a, b */

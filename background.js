@@ -613,6 +613,82 @@ async function status(tabId) {
   };
 }
 
+/* --------------------------------------------------------------- repeater */
+// Replay one endpoint, by hand, from the dashboard. The request goes out with
+// credentials: 'include', so the browser attaches whatever session it already
+// has for that site, the same way it does for the page's own calls. The
+// extension never reads, stores or rewrites a credential: headers the browser
+// owns (Cookie, Host, Origin, Referer) cannot be set here, and the dashboard
+// says so. Nothing from a repeat is written to the database.
+
+const REPEAT_TIMEOUT = 30000;
+const REPEAT_MAX_BODY = 512 * 1024;
+
+function decodeBody(buf, contentType) {
+  const bytes = new Uint8Array(buf);
+  let nul = 0;
+  for (const b of bytes.subarray(0, 1024)) if (b === 0) nul++;
+  const textish = /text|json|xml|javascript|html|urlencoded|svg/i.test(contentType || '');
+  if (nul && !textish) return { body: `(${bytes.length.toLocaleString()} bytes of ${contentType || 'binary'} data)`, truncated: false, binary: true };
+  const cut = Math.min(bytes.length, REPEAT_MAX_BODY);
+  const m = /charset=["']?([\w-]+)/i.exec(contentType || '');
+  let out;
+  try {
+    out = new TextDecoder(m ? m[1] : 'utf-8', { fatal: false }).decode(bytes.subarray(0, cut));
+  } catch {
+    out = new TextDecoder('utf-8').decode(bytes.subarray(0, cut));
+  }
+  return { body: out, truncated: cut < bytes.length, binary: false };
+}
+
+async function repeat(msg) {
+  const { method = 'GET', url, headers = [], body = '', follow = true } = msg;
+  if (!isHttpUrl(url)) return { ok: false, error: 'Only http:// and https:// can be sent.' };
+  const init = {
+    method,
+    credentials: 'include', // the browser decides which cookies belong to this request
+    redirect: follow ? 'follow' : 'manual',
+    cache: 'no-store',
+  };
+  try {
+    init.headers = new Headers(headers);
+  } catch (e) {
+    return { ok: false, error: `Chrome rejected a header: ${e.message}` };
+  }
+  if (body && method !== 'GET' && method !== 'HEAD') init.body = body;
+  const ctrl = new AbortController();
+  init.signal = ctrl.signal;
+  const timer = setTimeout(() => ctrl.abort(), REPEAT_TIMEOUT);
+  const t0 = performance.now();
+  try {
+    const res = await fetch(url, init);
+    const buf = await res.arrayBuffer();
+    const ms = Math.round(performance.now() - t0);
+    const ct = res.headers.get('content-type') || '';
+    const { body: text, truncated, binary } = decodeBody(buf, ct);
+    return {
+      ok: true,
+      status: res.status,
+      statusText: res.statusText,
+      kind: res.type,
+      headers: [...res.headers],
+      body: text,
+      truncated,
+      binary,
+      bytes: buf.byteLength,
+      ms,
+      finalUrl: res.url || url,
+      redirected: res.redirected,
+    };
+  } catch (e) {
+    const ms = Math.round(performance.now() - t0);
+    if (ctrl.signal.aborted) return { ok: false, ms, error: `No response after ${REPEAT_TIMEOUT / 1000}s.` };
+    return { ok: false, ms, error: e.message || String(e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function handle(msg, sender) {
   switch (msg.type) {
     case 'cs-hello': {
@@ -632,6 +708,8 @@ async function handle(msg, sender) {
       return { ok: true };
     case 'export-zip':
       return exportZip(msg.site);
+    case 'repeat':
+      return repeat(msg);
     case 'refresh-badges': {
       const tabs = await chrome.tabs.query({});
       tabs.forEach((t) => refreshBadge(t.id, t.url));

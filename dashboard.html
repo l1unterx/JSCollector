@@ -64,6 +64,29 @@
     #preview .bar { display: flex; gap: 8px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); font-family: var(--mono); font-size: 12px; }
     #preview .bar .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #preview pre { margin: 0; padding: 10px 12px; overflow: auto; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-all; }
+    #preview.wide { max-height: 68vh; }
+    /* Repeater: request editor | response */
+    #rep { display: none; grid-template-columns: 1fr 1fr; min-height: 0; }
+    #rep.on { display: grid; }
+    #rep .pane { display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; }
+    #rep .pane + .pane { border-left: 1px solid var(--line); }
+    #rep .rbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 12px; }
+    #rep .rbar .grow { flex: 1; }
+    #rep label.check { display: inline-flex; gap: 5px; align-items: center; white-space: nowrap; color: var(--muted); }
+    #rep label.check input { margin: 0; }
+    #rep textarea { margin: 0; border: 0; border-radius: 0; background: transparent; color: var(--text); resize: none; padding: 10px 12px; font: 12px/1.5 var(--mono); white-space: pre; overflow: auto; tab-size: 2; }
+    #rep textarea:focus { outline: 0; box-shadow: inset 2px 0 0 var(--accent); }
+    #rep pre { margin: 0; padding: 10px 12px; overflow: auto; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-all; }
+    #rp-note { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    #rp-note.err { color: #ffb4b4; }
+    #rp-stat { font-family: var(--mono); font-weight: 600; }
+    #rp-stat.s2 { color: var(--ok); }
+    #rp-stat.s3 { color: #ffd479; }
+    #rp-stat.s4, #rp-stat.s5, #rp-stat.serr { color: #ffb4b4; }
+    #rp-meta { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+    #rep .hd { color: var(--muted); }
+    button.go { background: var(--accent); border-color: var(--accent); color: #0b0d10; font-weight: 600; }
+    button.go:hover:not(:disabled) { filter: brightness(1.1); }
     #status { font-size: 12px; color: var(--muted); }
     #status.err { color: #ffb4b4; }
     #status.ok { color: var(--ok); }
@@ -170,8 +193,27 @@
       </table>
     </div>
     <div id="preview">
-      <div class="bar"><span class="t" id="p-title"></span><span class="actions tips-end"><span class="tw"><button id="p-copy" class="icon" data-tip="Copy source" aria-label="Copy source"><svg class="ico"><use href="#i-copy"/></svg></button></span><span class="tw"><button id="p-close" class="icon" data-tip="Close preview" aria-label="Close preview"><svg class="ico"><use href="#i-x"/></svg></button></span></span></div>
+      <div class="bar"><span class="seg" id="p-tabs" hidden><button id="t-details" class="on">Details</button><button id="t-repeater">Repeater</button></span><span class="t" id="p-title"></span><span class="actions tips-end"><span class="tw"><button id="p-copy" class="icon" data-tip="Copy source" aria-label="Copy source"><svg class="ico"><use href="#i-copy"/></svg></button></span><span class="tw"><button id="p-close" class="icon" data-tip="Close preview" aria-label="Close preview"><svg class="ico"><use href="#i-x"/></svg></button></span></span></div>
       <pre id="p-code"></pre>
+      <div id="rep">
+        <div class="pane">
+          <div class="rbar">
+            <button id="rp-send" class="go">Send</button>
+            <label class="check"><input type="checkbox" id="rp-follow" checked> Follow redirects</label>
+            <button id="rp-reset">Reset</button>
+            <span id="rp-note"></span>
+          </div>
+          <textarea id="rp-req" spellcheck="false" autocomplete="off" aria-label="Raw HTTP request"></textarea>
+        </div>
+        <div class="pane">
+          <div class="rbar">
+            <span id="rp-stat">No response yet</span><span id="rp-meta"></span>
+            <span class="grow"></span>
+            <span class="tw"><button id="rp-copy" class="icon" data-tip="Copy response" aria-label="Copy response"><svg class="ico"><use href="#i-copy"/></svg></button></span>
+          </div>
+          <pre id="rp-res"></pre>
+        </div>
+      </div>
     </div>
   </template>
 
