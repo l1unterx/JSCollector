@@ -7,6 +7,8 @@
   <style>
     body { width: 340px; padding: 14px; }
     header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+    header .tools { display: flex; gap: 6px; }
+    button.icon[aria-expanded='true'] { background: #2d3239; border-color: #444a52; color: var(--accent); }
     .site { font-family: var(--mono); font-size: 12px; word-break: break-all; }
     .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 10px 0 12px; }
     .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
@@ -14,31 +16,39 @@
     .stat span { font-size: 11px; color: var(--muted); }
     .actions { display: flex; gap: 8px; margin-bottom: 10px; }
     .actions button.icon { width: 38px; height: 34px; }
-    button.rec .i-stop, button.rec.on .i-rec { display: none; }
-    button.rec.on .i-stop { display: block; }
+    button.rec .i-pause, button.rec.on .i-play { display: none; }
+    button.rec.on .i-pause { display: block; }
     .hint { font-size: 11px; color: var(--muted); margin: 2px 0 10px; }
     .msg { min-height: 16px; font-size: 12px; margin: 6px 0; }
     .msg.err { color: #ffb4b4; }
     .msg.ok { color: var(--ok); }
-    details { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 6px; }
-    summary { cursor: pointer; color: var(--muted); margin-bottom: 8px; }
-    details label.check { margin-bottom: 8px; }
+    .settings { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 12px; }
+    .settings h2 { font-size: 12px; font-weight: 600; color: var(--muted); margin: 0 0 8px; }
+    .settings label.check { margin-bottom: 8px; }
     .small { font-size: 11px; }
   </style>
 </head>
 <body>
   <svg class="sprite" aria-hidden="true">
     <symbol id="i-dashboard" viewBox="0 0 24 24"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></symbol>
-    <symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" fill="currentColor" stroke="none"/></symbol>
-    <symbol id="i-stop" viewBox="0 0 24 24"><rect width="12" height="12" x="6" y="6" rx="2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect width="4" height="16" x="6" y="4" rx="1" fill="currentColor" stroke="none"/><rect width="4" height="16" x="14" y="4" rx="1" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
-    <symbol id="i-archive" viewBox="0 0 24 24"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></symbol>
-    <symbol id="i-search" viewBox="0 0 24 24"><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M4.27 21a2 2 0 0 0 1.73 1H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v3"/><path d="m9 18-1.5-1.5"/><circle cx="5" cy="14" r="3"/></symbol>
   </svg>
   <header>
     <h1><b>JS</b>Collector</h1>
-    <span class="tips-end"><span class="tw"><button id="dashboard" class="icon" data-tip="Open the dashboard" aria-label="Open the dashboard"><svg class="ico"><use href="#i-dashboard"/></svg></button></span></span>
+    <span class="tools tips-end"><span class="tw"><button id="settings-btn" class="icon" data-tip="Settings" aria-label="Settings" aria-expanded="false" aria-controls="settings"><svg class="ico"><use href="#i-settings"/></svg></button></span><span class="tw"><button id="dashboard" class="icon" data-tip="Open the dashboard" aria-label="Open the dashboard"><svg class="ico"><use href="#i-dashboard"/></svg></button></span></span>
   </header>
+
+  <section id="settings" class="settings" hidden>
+    <h2>Settings</h2>
+    <label class="check"><input type="checkbox" id="s-passive"><span>Passive capture on every tab<br><span class="muted small">Logs every JS response and fetches it again with your cookies. No debugger bar.</span></span></label>
+    <label class="check"><input type="checkbox" id="s-recordAll"><span>Record every tab<br><span class="muted small">Attaches the debugger to all tabs. Most complete capture.</span></span></label>
+    <label class="check"><input type="checkbox" id="s-popups"><span>Also record tabs and popups opened from a recorded tab<br><span class="muted small">Covers OAuth/SSO login flows.</span></span></label>
+    <div class="small muted" style="margin:6px 0 4px">Scope: only capture these sites and their subdomains. Leave empty to capture every site.</div>
+    <input type="text" id="s-scope" placeholder="example.com, target.io">
+  </section>
 
   <div><span id="dot" class="dot"></span><span id="site" class="site muted">…</span></div>
 
@@ -49,24 +59,13 @@
   </div>
 
   <div class="actions tips-start">
-    <span class="tw"><button id="record" class="icon rec" data-tip="Record this tab" aria-label="Record this tab"><svg class="ico i-rec"><use href="#i-rec"/></svg><svg class="ico i-stop"><use href="#i-stop"/></svg></button></span>
+    <span class="tw"><button id="record" class="icon rec" data-tip="Start recording this tab" aria-label="Start recording this tab"><svg class="ico i-play"><use href="#i-play"/></svg><svg class="ico i-pause"><use href="#i-pause"/></svg></button></span>
     <span class="tw"><button id="zip" class="icon primary" data-tip="Download ZIP (this site)" aria-label="Download ZIP (this site)"><svg class="ico"><use href="#i-download"/></svg></button></span>
-    <span class="tw"><button id="zip-all" class="icon" data-tip="Download ZIP (all sites)" aria-label="Download ZIP (all sites)"><svg class="ico"><use href="#i-archive"/></svg></button></span>
-    <span class="tw"><button id="lazy" class="icon" data-tip="Fetch lazy refs…" aria-label="Fetch lazy refs…"><svg class="ico"><use href="#i-search"/></svg><span class="badge" id="lazy-n"></span></button></span>
   </div>
   <label class="check small" style="margin-bottom:4px"><input type="checkbox" id="reload" checked> Reload the page when recording starts</label>
   <div class="hint">Record uses Chrome's debugger to save the exact bytes of every script, including POST and authenticated responses, plus inline and eval'd code. Chrome shows a "debugging this browser" bar while it runs.</div>
 
   <div id="msg" class="msg"></div>
-
-  <details id="settings">
-    <summary>Settings</summary>
-    <label class="check"><input type="checkbox" id="s-passive"><span>Passive capture on every tab<br><span class="muted small">Logs every JS response and fetches it again with your cookies. No debugger bar.</span></span></label>
-    <label class="check"><input type="checkbox" id="s-recordAll"><span>Record every tab<br><span class="muted small">Attaches the debugger to all tabs. Most complete capture.</span></span></label>
-    <label class="check"><input type="checkbox" id="s-popups"><span>Also record tabs and popups opened from a recorded tab<br><span class="muted small">Covers OAuth/SSO login flows.</span></span></label>
-    <div class="small muted" style="margin:6px 0 4px">Scope: only capture these sites and their subdomains. Leave empty to capture every site.</div>
-    <input type="text" id="s-scope" placeholder="example.com, target.io">
-  </details>
 
   <script type="module" src="popup.js"></script>
 </body>

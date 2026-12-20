@@ -26,14 +26,11 @@ function render() {
   $('n-bytes').textContent = formatBytes(st.counts.bytes);
   $('n-refs').textContent = st.counts.referenced;
 
-  setTip($('record'), rec ? 'Stop recording' : 'Record this tab');
+  setTip($('record'), rec ? 'Pause recording' : 'Start recording this tab');
   $('record').classList.toggle('on', rec);
-  $('record').disabled = !st.attachable && !rec; // a recording tab can always be stopped
+  $('record').disabled = !st.attachable && !rec; // a recording tab can always be paused
   $('reload').disabled = rec;
   $('zip').disabled = !st.counts.scripts;
-  $('lazy').disabled = !st.counts.referenced && !st.counts.failed;
-  $('lazy-n').textContent = st.counts.referenced || '';
-  setTip($('lazy'), st.counts.referenced ? `Fetch ${st.counts.referenced} lazy refs…` : 'Fetch lazy refs…');
   if (st.site && !st.inScope) setMsg('This site is outside your scope (Settings), so nothing is captured.', 'err');
 
   const s = st.settings;
@@ -61,12 +58,18 @@ function openDashboard(hash = '') {
 
 $('dashboard').onclick = () => openDashboard(st?.site ? `#site=${encodeURIComponent(st.site)}` : '');
 
+$('settings-btn').onclick = () => {
+  const panel = $('settings');
+  panel.hidden = !panel.hidden;
+  $('settings-btn').setAttribute('aria-expanded', String(!panel.hidden));
+};
+
 $('record').onclick = async () => {
   $('record').disabled = true;
   try {
     if (st.recording) {
       await send({ type: 'record-stop', tabId: tab.id });
-      setMsg('Recording stopped.', 'ok');
+      setMsg('Recording paused. Press play to continue.', 'ok');
     } else {
       const r = await send({ type: 'record-start', tabId: tab.id, reload: $('reload').checked });
       if (r && r.ok === false) throw new Error(r.error);
@@ -85,8 +88,6 @@ async function zip(site) {
   setMsg(`Saved ${r.scripts} files (${formatBytes(r.bytes)}) to Downloads/${r.filename}`, 'ok');
 }
 $('zip').onclick = () => zip(st.site);
-$('zip-all').onclick = () => zip('*');
-$('lazy').onclick = () => openDashboard(`#site=${encodeURIComponent(st.site)}&action=fetch`);
 
 $('s-passive').onchange = (e) => saveSettings({ passive: e.target.checked });
 $('s-recordAll').onchange = (e) => saveSettings({ recordAll: e.target.checked });

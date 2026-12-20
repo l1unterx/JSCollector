@@ -172,7 +172,19 @@ async function startRecording(tabId, { reload = false } = {}) {
     await chrome.debugger.attach(target, '1.3');
   } catch (e) {
     // After a service-worker restart we may still be attached from before.
-    if (!/already attached/i.test(e.message)) throw e;
+    if (/already attached/i.test(e.message)) {
+      /* keep going */
+    } else if (/different extension/i.test(e.message)) {
+      // Chrome refuses to debug a tab while any frame in it belongs to another
+      // extension: iframes injected by password managers, translators, wallets,
+      // or Chrome's own PDF viewer. No permission lifts this.
+      const passiveOn = settings.passive && inScope(siteOf(await topUrlOf(tabId)), scope);
+      throw new Error(
+        "Chrome won't let the recorder attach to this tab: another extension (or Chrome's PDF viewer) has a frame inside the page. " +
+          'Turn that extension off for this site, then try again. ' +
+          (passiveOn ? 'Passive capture is still collecting scripts from this site.' : 'Or turn on passive capture in Settings.')
+      );
+    } else throw e;
   }
   recording.set(tabId, newTabState());
   persistRecording();
