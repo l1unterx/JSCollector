@@ -68,6 +68,40 @@
     #status.err { color: #ffb4b4; }
     #status.ok { color: var(--ok); }
     .placeholder { padding: 40px; color: var(--muted); }
+    [hidden] { display: none !important; } /* beats display:flex on .tw / label.check */
+    /* Scripts | Endpoints switch */
+    .seg { display: inline-flex; flex: none; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+    .seg button { display: inline-flex; gap: 6px; align-items: center; border: 0; border-radius: 0; background: transparent; color: var(--muted); padding: 5px 12px; }
+    .seg button + button { border-left: 1px solid var(--line); }
+    .seg button:hover:not(:disabled) { border-color: var(--line); background: #1c2025; color: var(--text); }
+    .seg button.on, .seg button.on:hover { background: #262a30; color: var(--text); font-weight: 600; }
+    .seg .n { font-size: 11px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .seg .n:empty { display: none; }
+    .seg button.on .n { color: var(--accent); }
+    .filters select { width: auto; flex: none; }
+    .filters label.check { flex: none; align-items: center; white-space: nowrap; font-size: 12px; color: var(--muted); }
+    .filters label.check input { margin-top: 0; }
+    .filters .grow { flex: 1; }
+    #f-count { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    /* endpoints table */
+    .pill.m-get { color: #9ecbff; border-color: #24496e; }
+    .pill.m-post { color: #3ccf91; border-color: #1f5c43; }
+    .pill.m-put, .pill.m-patch { color: #ffcf7a; border-color: #6b4f1c; }
+    .pill.m-delete { color: #ffb4b4; border-color: #6b2326; }
+    .pill.m-ws { color: #c6a6ff; border-color: #4a3473; }
+    .pill.traffic { color: var(--ok); border-color: #1f5c43; }
+    .pill.js { color: #9ecbff; border-color: #24496e; }
+    td.ep { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 12px; }
+    td.ep .o { color: var(--muted); }
+    td.ep .ph { color: var(--accent); }
+    td.params .pw { max-width: 380px; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 12px; }
+    td.params .g { margin-right: 10px; }
+    td.params .l { color: var(--muted); font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 11px; margin-right: 4px; }
+    td.params .g-path { color: var(--accent); }
+    td.params .g-query { color: #9ecbff; }
+    td.params .g-body { color: #3ccf91; }
+    td.params .g-header { color: #c6a6ff; }
+    td.src .pill + .pill { margin-left: 4px; }
   </style>
 </head>
 <body>
@@ -108,13 +142,31 @@
       </div>
     </div>
     <div class="filters">
+      <div class="seg" role="tablist" aria-label="Show">
+        <button id="v-scripts" class="on" role="tab" aria-selected="true">Scripts <span class="n" id="v-scripts-n"></span></button>
+        <button id="v-endpoints" role="tab" aria-selected="false">Endpoints <span class="n" id="v-endpoints-n"></span></button>
+      </div>
       <input type="search" id="f-text" placeholder="Search inside the downloaded JS…" spellcheck="false" autocomplete="off">
+      <select id="f-src" class="ep-only" hidden aria-label="Source">
+        <option value="">All sources</option>
+        <option value="traffic">Seen in traffic</option>
+        <option value="js">Found in JS only</option>
+      </select>
+      <label class="check ep-only" hidden><input type="checkbox" id="f-own"> Only this site's domains</label>
       <span id="f-count" class="muted"></span>
+      <span class="grow"></span>
+      <span class="tw ep-only tips-end" hidden><button id="ep-copy" class="icon" data-tip="Copy the endpoints shown, one per line" aria-label="Copy the endpoints shown, one per line"><svg class="ico"><use href="#i-copy"/></svg></button></span>
     </div>
-    <div class="tablewrap">
+    <div class="tablewrap" id="js-wrap">
       <table>
         <thead><tr><th>Kind</th><th>URL</th><th class="hits" style="text-align:right">Matches</th><th>Via</th><th style="text-align:right">Size</th><th>Last seen</th></tr></thead>
         <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="tablewrap" id="ep-wrap" hidden>
+      <table>
+        <thead><tr><th>Method</th><th>Endpoint</th><th>Parameters</th><th>Source</th><th style="text-align:right">Hits</th><th>Last seen</th></tr></thead>
+        <tbody id="ep-rows"></tbody>
       </table>
     </div>
     <div id="preview">

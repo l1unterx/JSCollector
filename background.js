@@ -1,6 +1,6 @@
 // JSCollector service worker.
 //
-// Two capture paths:
+// Two capture paths for scripts (plus API endpoint logging, see "API endpoints in traffic"):
 //  1. RECORD (chrome.debugger / CDP) - exact bytes Chrome received for every
 //     script response (GET or POST, cookies, auth headers, one-time URLs), plus
 //     the source of every script V8 parses (inline, eval, new Function, blob:,
@@ -12,6 +12,7 @@
 // referenced in the HTML (the js.py logic) so lazy chunks can be fetched later.
 
 import * as db from './lib/db.js';
+import { endpointId, requestToEndpoint } from './lib/endpoints.js';
 import { extractJsUrls } from './lib/extract.js';
 import { fetchAndStore, storeBody } from './lib/store.js';
 import { inScope, isHttpUrl, isJsMime, isJsPath, limiter, parseScope, siteOf, sleep, timestamp } from './lib/util.js';
@@ -421,6 +422,83 @@ async function onPassiveScript(d, ct) {
   // queueFetch re-checks a URL at most every 10 minutes, so a script whose
   // content changes after login is picked up as a new version.
   queueFetch(site, d.url, topUrl, ct);
+}
+
+/* ------------------------------------------------ API endpoints in traffic */
+
+// Every fetch / XHR / sendBeacon / WebSocket / form POST a page makes is logged
+// as an endpoint with its parameters (query, body, path IDs, custom headers).
+// Pieces of one request arrive in three events, joined by requestId; writes are
+// buffered and merged into IndexedDB about once a second.
+const EP_TYPES = ['xmlhttprequest', 'ping', 'websocket', 'main_frame', 'sub_frame'];
+const epPending = new Map(); // requestId -> { url, method, type, tabId, initiator, requestBody, headers, t }
+const epQueue = new Map(); // endpoint id -> [observation]
+let epQueued = 0;
+let epTimer = null;
+
+chrome.webRequest.onBeforeRequest.addListener(
+  (d) => {
+    if (d.initiator && d.initiator.startsWith('chrome-extension://')) return; // our own fetches, other extensions
+    if ((d.type === 'main_frame' || d.type === 'sub_frame') && d.method === 'GET') return; // page loads; form POSTs stay
+    if (!/^(?:https?|wss?):/i.test(d.url)) return;
+    if (epPending.has(d.requestId)) return; // a redirect: keep the request the page actually made
+    if (epPending.size > 5000) {
+      const old = Date.now() - 120000;
+      for (const [id, p] of epPending) if (p.t < old) epPending.delete(id);
+    }
+    let body = d.requestBody;
+    if (body && body.raw) body = { raw: body.raw.map((r) => (r.bytes ? { bytes: r.bytes.slice(0, 65536) } : r)) }; // don't hold big uploads
+    epPending.set(d.requestId, { url: d.url, method: d.method, type: d.type, tabId: d.tabId, initiator: d.initiator || '', requestBody: body, t: Date.now() });
+  },
+  { urls: ['<all_urls>'], types: EP_TYPES },
+  ['requestBody']
+);
+
+chrome.webRequest.onBeforeSendHeaders.addListener(
+  (d) => {
+    const p = epPending.get(d.requestId);
+    if (p) p.headers = d.requestHeaders;
+  },
+  { urls: ['<all_urls>'], types: EP_TYPES },
+  ['requestHeaders']
+);
+
+chrome.webRequest.onCompleted.addListener((d) => finishEndpoint(d.requestId, d.statusCode), { urls: ['<all_urls>'], types: EP_TYPES });
+// A WebSocket stays open, so record it once the handshake is answered.
+chrome.webRequest.onResponseStarted.addListener((d) => finishEndpoint(d.requestId, d.statusCode), { urls: ['<all_urls>'], types: ['websocket'] });
+chrome.webRequest.onErrorOccurred.addListener((d) => finishEndpoint(d.requestId, 0), { urls: ['<all_urls>'], types: EP_TYPES });
+
+async function finishEndpoint(requestId, status) {
+  const p = epPending.get(requestId);
+  if (!p) return;
+  epPending.delete(requestId);
+  await ready;
+  if (!settings.passive && !recording.has(p.tabId)) return;
+  const pageUrl = p.tabId >= 0 ? await topUrlOf(p.tabId) : p.initiator;
+  const site = siteOf(pageUrl) || siteOf(p.initiator);
+  if (!site || !inScope(site, scope)) return;
+  let ep;
+  try {
+    ep = requestToEndpoint(p);
+  } catch {
+    return;
+  }
+  if (!ep) return;
+  const id = endpointId(site, ep);
+  if (!epQueue.has(id)) epQueue.set(id, []);
+  epQueue.get(id).push({ site, ep, status, pageUrl: isHttpUrl(pageUrl) ? pageUrl : '', now: Date.now() });
+  if (++epQueued >= 500) flushEndpoints();
+  else if (!epTimer) epTimer = setTimeout(flushEndpoints, 1000);
+}
+
+async function flushEndpoints() {
+  clearTimeout(epTimer);
+  epTimer = null;
+  if (!epQueue.size) return;
+  const batch = new Map(epQueue);
+  epQueue.clear();
+  epQueued = 0;
+  await db.putEndpoints(batch).catch((e) => console.warn('JSCollector endpoints', e));
 }
 
 /* ---------------------------------------------- content script: DOM + js.py */

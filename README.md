@@ -22,11 +22,17 @@ It also does what `../js.py` does: it scans page HTML (comments included) and ev
 Every button is an icon. Hover one, or tab to it, to see its name. Numbers on a button are counts.
 
 1. Open the target site and click the JSCollector icon.
-2. Click the red **●** button (**Record this tab**). It turns into **■** (**Stop recording**). Keep "Reload the page" ticked so you get the exact bytes from the first request.
+2. Click the **▶** button (**Start recording this tab**). It turns into **⏸** (**Pause recording**); press ▶ again to continue, nothing captured is lost. Keep "Reload the page" ticked so you get the exact bytes from the first request. Settings are behind the gear button at the top, next to the dashboard button.
 3. Log in, click through the app, scroll, and open menus, so the lazy code loads. The badge counts the scripts captured.
-4. Click the yellow download button (**Download ZIP (this site)**). It is saved to `~/Downloads/JSCollector/<site>_<date>.zip`. The box button next to it downloads every site in one ZIP.
+4. Click the yellow download button (**Download ZIP (this site)**). It is saved to `~/Downloads/JSCollector/<site>_<date>.zip`. To download every site in one ZIP, use the box button at the top right of the Dashboard.
 5. Optional: in the Dashboard, click the magnifier-on-a-file button (**Fetch lazy refs**). Its badge shows how many are waiting. It downloads JS URLs that were found in HTML or bundles but never loaded, such as hidden admin bundles or unvisited routes. It follows new references up to 3 rounds deep. 404s are normal for guessed paths.
 6. To search the code, type at least 2 characters in the Dashboard's search box. It searches inside every captured script of the site, ignoring case, for things like `apiKey`, `/admin` or `Authorization`. Only scripts that match are listed, with a **Matches** count, most matches first. Click a row to see the code with every match highlighted. In a long file the preview jumps to the first match.
+
+7. To list the site's API endpoints, click **Endpoints** (next to **Scripts**, above the table). It combines two sources:
+   - **Traffic**: every fetch, XHR, `sendBeacon`, WebSocket and form POST the pages made while Passive capture or Record was on. For each one you get the method, the URL with IDs collapsed (`/users/42` becomes `/users/{id}`), and every query, body (JSON or form, nested keys as `user.email`), path and custom-header parameter, with up to 3 example values and the status codes seen.
+   - **JS**: calls found in the captured scripts, such as `fetch()`, XHR `.open()`, axios/jQuery `.get()`/`.post()`, `{ url, method }` objects, `WebSocket`, `EventSource`, `sendBeacon`, and quoted paths that look like an API (`/api/…`, `/v2/…`, `/graphql`, `.php`). Methods, query names and path variables are reliable. Body keys are found only when the object is written next to the call, such as `JSON.stringify({ a, b })`. A `?` method means the path was found as a plain string.
+
+   Click a row to see every parameter with its examples, the last request, and the code where it was found. The search box filters by path or parameter name. The copy button copies the endpoints shown, one per line. Some values are never stored and show as `‹redacted›`: parameters named like passwords, tokens, keys, sessions or CSRF; JWT and bearer values; and token or hash segments in paths.
 
 ### Capture modes
 
@@ -61,7 +67,7 @@ JSCollector/<site>/
 
 ## Notes and limits
 
-- Everything is stored locally in the extension's IndexedDB. In the Dashboard, use the **✕** next to a site in the left sidebar to delete that site, or the trash button at the top right (**Clear everything**) to remove it.
+- Everything is stored locally in the extension's IndexedDB. In the Dashboard, use the **✕** next to a site in the left sidebar to delete that site and its endpoints right away (no confirmation), or the trash button at the top right (**Clear everything**) to remove it.
 - Record can't attach to `chrome://` pages or the Chrome Web Store. It works alongside an open DevTools window.
 - Code you run in the DevTools console on a recorded tab is also captured, under `_dynamic/`.
 - Chunk names that are computed at runtime (`"chunk." + id + "." + hash[id] + ".js"`) can't be guessed. Visit those parts of the app to load them.
@@ -72,6 +78,7 @@ JSCollector/<site>/
 - `background.js`: service worker. Handles Record (CDP), Passive (`webRequest`), the badge and export.
 - `content.js`: DOM scan (`<script src>`, `<link>`, inline scripts, HTML regex sweep) plus a MutationObserver.
 - `lib/extract.js`: port of js.py's `htmlParser`/`extractUrls`, with patterns that are safe on large bundles.
+- `lib/endpoints.js`: endpoint discovery: turns live requests into endpoint records and scans scripts for API calls.
 - `lib/paths.js`, `lib/zip.js`, `lib/export.js`, `lib/db.js`, `lib/store.js`: storage, file naming and the ZIP writer.
-- `lib/dialog.js`: the confirmation dialog used for every delete (instead of the browser's `confirm()`).
+- `lib/dialog.js`: the confirmation dialog for **Clear everything** (instead of the browser's `confirm()`).
 - `popup.*`, `dashboard.*`, `offscreen.*`: the UI. Offscreen builds the ZIP, because service workers can't create blob URLs.

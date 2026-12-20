@@ -1,5 +1,6 @@
 import * as db from './lib/db.js';
 import { confirmDialog } from './lib/dialog.js';
+import { combineEndpoints, extractEndpoints, isSameSite } from './lib/endpoints.js';
 import { scriptPath } from './lib/paths.js';
 import { fetchAndStore } from './lib/store.js';
 import { formatBytes, isHttpUrl, limiter } from './lib/util.js';
@@ -24,6 +25,16 @@ const bodyCache = new Map(); // id -> body
 let cacheSite = null;
 let searchSeq = 0;
 let hits = new Map(); // id -> number of matches for the current query
+
+// Endpoints view: API calls seen in traffic (IndexedDB) + calls found in the site's scripts.
+let view = 'scripts'; // 'scripts' | 'endpoints'
+const queries = { scripts: '', endpoints: '' }; // each view keeps its own search text
+let epRows = []; // combined rows, see combineEndpoints()
+let epSel = null; // key of the endpoint shown in the preview
+let epSig = ''; // what epRows was built from, to skip needless rebuilds
+let epSeq = 0;
+const epCache = new Map(); // script id -> endpoints found in it
+let epCacheSite = null;
 
 /** Icon buttons keep their label in a tooltip (data-tip) and in aria-label. */
 function setTip(el, text) {
@@ -96,6 +107,10 @@ async function deleteSite(site) {
 
 /* ----------------------------------------------------------------- detail */
 
+function setHash() {
+  history.replaceState(null, '', current ? `#site=${encodeURIComponent(current)}${view === 'endpoints' ? '&view=endpoints' : ''}` : location.pathname);
+}
+
 function mountDetail() {
   const sec = $('detail');
   if ($('rows')) return;
@@ -104,8 +119,13 @@ function mountDetail() {
   let t;
   $('f-text').oninput = () => {
     clearTimeout(t);
-    t = setTimeout(renderRows, 200);
+    t = setTimeout(view === 'endpoints' ? renderEndpoints : renderRows, view === 'endpoints' ? 120 : 200);
   };
+  $('v-scripts').onclick = () => setView('scripts');
+  $('v-endpoints').onclick = () => setView('endpoints');
+  $('f-src').onchange = $('f-own').onchange = () => renderEndpoints();
+  $('ep-copy').onclick = copyEndpoints;
+  applyView();
   $('d-zip').onclick = () => zip(current);
   $('d-fetch').onclick = () => fetchMissing(current, false);
   $('d-retry').onclick = () => fetchMissing(current, true);
@@ -115,12 +135,18 @@ function mountDetail() {
 
 async function selectSite(site) {
   current = site;
-  history.replaceState(null, '', `#site=${encodeURIComponent(site)}`);
+  setHash();
   mountDetail();
   $('d-site').textContent = site;
   $('preview').classList.remove('open');
+  previewRec = null;
+  epSel = null;
+  epRows = [];
+  epSig = '';
+  $('v-endpoints-n').textContent = '';
   await loadRows();
   document.querySelectorAll('aside .site').forEach((el) => el.classList.toggle('sel', el.querySelector('.name').textContent === site));
+  if (view === 'endpoints') await loadEndpoints();
 }
 
 async function loadRows() {
@@ -130,6 +156,7 @@ async function loadRows() {
   const lazy = rows.filter((r) => !r.hasBody && !r.error).length;
   const failed = rows.filter((r) => !r.hasBody && r.error).length;
   $('d-stats').textContent = `${body.length} scripts · ${formatBytes(body.reduce((n, r) => n + (r.size || 0), 0))} · ${lazy} lazy refs · ${failed} failed`;
+  $('v-scripts-n').textContent = rows.length || '';
   $('d-zip').disabled = !body.length;
   $('d-fetch').disabled = !lazy || busy;
   $('d-fetch-n').textContent = lazy || '';
@@ -211,6 +238,7 @@ async function ensureBodies() {
 
 /** Rows to show: everything, or (while searching) only scripts whose content contains the query. */
 async function renderRows() {
+  if (view !== 'scripts') return; // the search box and count belong to the endpoints view now; setView re-renders
   const q = $('f-text').value.trim();
   const seq = ++searchSeq;
   const searching = q.length >= MIN_QUERY;
@@ -265,7 +293,7 @@ async function renderRows() {
   $('rows').textContent = '';
   $('rows').appendChild(frag);
   // re-highlight the open preview when the query changed (not on every background refresh)
-  if (previewRec?.hasBody && $('preview').classList.contains('open') && previewQuery !== (searching ? q : '')) showCode(previewRec);
+  if (view === 'scripts' && previewRec?.hasBody && $('preview').classList.contains('open') && previewQuery !== (searching ? q : '')) showCode(previewRec);
 }
 
 async function preview(r, tr) {
@@ -327,6 +355,283 @@ function showCode(r) {
   code.scrollTop = 0;
   const first = code.querySelector('mark');
   if (first) code.scrollTop = Math.max(0, first.getBoundingClientRect().top - code.getBoundingClientRect().top - code.clientHeight / 2);
+}
+
+/* -------------------------------------------------------------- endpoints */
+
+function setView(v) {
+  if (v === view) return;
+  queries[view] = $('f-text').value;
+  view = v;
+  $('f-text').value = queries[view];
+  applyView();
+  setHash();
+  if (view === 'endpoints') loadEndpoints();
+  else renderRows();
+}
+
+function applyView() {
+  const ep = view === 'endpoints';
+  $('v-scripts').classList.toggle('on', !ep);
+  $('v-endpoints').classList.toggle('on', ep);
+  $('v-scripts').setAttribute('aria-selected', String(!ep));
+  $('v-endpoints').setAttribute('aria-selected', String(ep));
+  $('js-wrap').hidden = ep;
+  $('ep-wrap').hidden = !ep;
+  document.querySelectorAll('.ep-only').forEach((el) => (el.hidden = !ep));
+  $('f-text').placeholder = ep ? 'Filter endpoints and parameters…' : 'Search inside the downloaded JS…';
+  $('preview').classList.remove('open');
+  previewRec = null;
+  epSel = null;
+}
+
+/** Label for the script an endpoint was found in. */
+function scriptLabel(r) {
+  if (r.kind === 'inline') return `inline <script> on ${r.pageUrl || '?'}`;
+  return r.url || scriptPath(r);
+}
+
+/** Scan new scripts (cached per script), merge with the traffic records and render. */
+async function loadEndpoints() {
+  const seq = ++epSeq;
+  const site = current;
+  if (!site) return;
+  if (epCacheSite !== site) {
+    epCache.clear();
+    epCacheSite = site;
+  }
+  const traffic = await db.siteEndpoints(site);
+  if (seq !== epSeq || site !== current) return;
+  const scripts = rows.filter((r) => r.hasBody);
+  const todo = scripts.filter((r) => !epCache.has(r.id));
+  if (todo.length) {
+    if (!epRows.length) $('f-count').textContent = `Scanning ${todo.length} scripts for endpoints…`;
+    await ensureBodies();
+    if (seq !== epSeq || site !== current) return;
+    let scanned = 0;
+    let done = 0;
+    for (const r of todo) {
+      const body = bodyCache.get(r.id) || '';
+      const file = scriptLabel(r);
+      epCache.set(r.id, extractEndpoints(body).map((f) => ({ ...f, file })));
+      scanned += body.length;
+      done++;
+      if (scanned > 4e6) {
+        scanned = 0;
+        if (!epRows.length) $('f-count').textContent = `Scanning scripts for endpoints… ${done}/${todo.length}`;
+        await new Promise((res) => setTimeout(res)); // keep the page responsive on big sites
+        if (seq !== epSeq || site !== current) return;
+      }
+    }
+  }
+  epSig = endpointSig(traffic, scripts);
+  // The site's own domains first, then by host and path. A relative path found in JS sorts with the site's main host.
+  const order = { GET: 0, POST: 1, PUT: 2, PATCH: 3, DELETE: 4 };
+  const host = (r) => r.origin || `https://${site.replace(/_(\d+)$/, ':$1')}`;
+  epRows = combineEndpoints(
+    traffic,
+    scripts.flatMap((r) => epCache.get(r.id) || [])
+  ).sort(
+    (a, b) =>
+      (isSameSite(b.origin, site) ? 1 : 0) - (isSameSite(a.origin, site) ? 1 : 0) ||
+      host(a).localeCompare(host(b)) ||
+      a.path.localeCompare(b.path) ||
+      (order[a.method] ?? 9) - (order[b.method] ?? 9)
+  );
+  $('v-endpoints-n').textContent = epRows.length || '';
+  if (view === 'endpoints') renderEndpoints();
+}
+
+function endpointSig(traffic, scripts) {
+  return `${traffic.length}:${traffic.reduce((n, t) => n + (t.hits || 0), 0)}:${scripts.length}`;
+}
+
+/** Re-read traffic in the background; rebuild only when something changed. */
+async function refreshEndpoints() {
+  if (!current || view !== 'endpoints') return;
+  const traffic = await db.siteEndpoints(current);
+  if (endpointSig(traffic, rows.filter((r) => r.hasBody)) !== epSig) await loadEndpoints();
+}
+
+const GROUPS = [
+  ['path', 'Path parameters'],
+  ['query', 'Query parameters'],
+  ['body', 'Body parameters'],
+  ['header', 'Headers'],
+];
+
+function paramsOf(r, where) {
+  return [...r.params.values()].filter((p) => p.in === where);
+}
+
+function endpointSearchText(r) {
+  if (!r._text) r._text = `${r.method} ${r.origin}${r.path} ${[...r.params.values()].map((p) => p.name).join(' ')}`.toLowerCase();
+  return r._text;
+}
+
+function visibleEndpoints() {
+  const q = $('f-text').value.trim().toLowerCase();
+  const src = $('f-src').value;
+  const own = $('f-own').checked;
+  return epRows.filter(
+    (r) =>
+      (!src || (src === 'traffic' ? !!r.traffic : !r.traffic)) &&
+      (!own || isSameSite(r.origin, current)) &&
+      (!q || endpointSearchText(r).includes(q))
+  );
+}
+
+function endpointCell(r) {
+  const td = document.createElement('td');
+  td.className = 'ep';
+  if (r.origin) {
+    const o = document.createElement('span');
+    o.className = 'o';
+    o.textContent = r.origin;
+    td.appendChild(o);
+  }
+  for (const part of r.path.split(/(\{[^}]*\})/)) {
+    if (!part) continue;
+    if (part[0] === '{') {
+      const ph = document.createElement('span');
+      ph.className = 'ph';
+      ph.textContent = part;
+      td.appendChild(ph);
+    } else td.append(part);
+  }
+  td.title = `${r.method || '?'} ${r.origin}${r.path}`;
+  return td;
+}
+
+function paramsCell(r) {
+  const td = document.createElement('td');
+  td.className = 'params';
+  const wrap = document.createElement('div');
+  wrap.className = 'pw';
+  const tip = [];
+  for (const [where] of GROUPS) {
+    const names = paramsOf(r, where).map((p) => p.name);
+    if (!names.length) continue;
+    const g = document.createElement('span');
+    g.className = `g g-${where}`;
+    const l = document.createElement('span');
+    l.className = 'l';
+    l.textContent = where;
+    g.append(l, names.join(', '));
+    wrap.appendChild(g);
+    tip.push(`${where}: ${names.join(', ')}`);
+  }
+  if (!tip.length) wrap.textContent = '—';
+  td.title = tip.join('\n');
+  td.appendChild(wrap);
+  return td;
+}
+
+function pill(cls, text) {
+  const s = document.createElement('span');
+  s.className = `pill ${cls}`;
+  s.textContent = text;
+  return s;
+}
+
+function renderEndpoints() {
+  const list = visibleEndpoints();
+  const seen = epRows.filter((r) => r.traffic).length;
+  $('f-count').textContent = epRows.length
+    ? (list.length === epRows.length ? `${epRows.length} endpoints` : `${list.length} of ${epRows.length} endpoints`) +
+      ` · ${seen} in traffic · ${epRows.length - seen} JS only` +
+      (list.length > MAX_ROWS ? ` (showing ${MAX_ROWS})` : '')
+    : 'No endpoints yet. Browse the site with Passive capture or Record on, and API calls show up here.';
+  $('f-count').title = $('f-count').textContent;
+  const frag = document.createDocumentFragment();
+  for (const r of list.slice(0, MAX_ROWS)) {
+    const tr = document.createElement('tr');
+    tr.className = 'row' + (r.key === epSel ? ' sel' : '');
+    const m = r.method || '?';
+    const td0 = document.createElement('td');
+    td0.appendChild(pill(r.method ? `m-${m.toLowerCase()}` : '', m));
+    if (!r.method) td0.title = 'Method unknown: found as a string in JS';
+    const src = document.createElement('td');
+    src.className = 'src';
+    if (r.traffic) src.appendChild(pill('traffic', 'traffic'));
+    if (r.jsCount) src.appendChild(pill('js', r.jsCount > 1 ? `JS ×${r.jsCount}` : 'JS'));
+    const hitsTd = document.createElement('td');
+    hitsTd.className = 'num';
+    hitsTd.textContent = r.traffic ? r.traffic.hits.toLocaleString() : '—';
+    const last = document.createElement('td');
+    last.className = 'muted';
+    last.textContent = r.traffic ? ago(r.traffic.lastSeen) : '—';
+    tr.append(td0, endpointCell(r), paramsCell(r), src, hitsTd, last);
+    tr.onclick = () => showEndpoint(r, tr);
+    frag.appendChild(tr);
+  }
+  $('ep-rows').textContent = '';
+  $('ep-rows').appendChild(frag);
+}
+
+/** Everything known about one endpoint, as text for the preview pane (and its Copy button). */
+function endpointDetails(r) {
+  const L = [`${r.method || '(method unknown)'} ${r.origin}${r.path}`, ''];
+  const t = r.traffic;
+  if (t) {
+    const statuses = (t.statuses || []).join(', ') || 'no response';
+    L.push(
+      `Seen in traffic: ${t.hits.toLocaleString()} request${t.hits === 1 ? '' : 's'}, last ${ago(t.lastSeen)} · status ${statuses} · ${(t.via || []).join(', ')}` +
+        (t.bodyTypes?.length ? ` · ${t.bodyTypes.join(', ')} body` : '')
+    );
+    if (t.pageUrl) L.push(`Page: ${t.pageUrl}`);
+  } else L.push('Not seen in traffic yet: found in JavaScript only.');
+  if (r.jsCount) L.push(`Found in JavaScript: ${r.jsCount} place${r.jsCount === 1 ? '' : 's'} in ${new Set(r.js.map((j) => j.file)).size} script(s)`);
+  for (const [where, title] of GROUPS) {
+    const ps = paramsOf(r, where);
+    if (!ps.length) continue;
+    L.push('', title);
+    const w = Math.min(32, Math.max(...ps.map((p) => p.name.length)));
+    for (const p of ps) {
+      const ex = p.ex.length ? p.ex.join('  |  ') : p.from.has('traffic') ? '' : '(found in JS)';
+      L.push(`  ${p.name.padEnd(w)}  ${ex}`.trimEnd());
+    }
+  }
+  if (t?.sample?.url) {
+    L.push('', 'Last request', `  ${t.sample.url}`);
+    if (t.sample.body) L.push(`  ${t.sample.body}`);
+  }
+  if (r.js.length) {
+    L.push('', 'Found in JavaScript');
+    for (const j of r.js.slice(0, 25)) L.push(`  ${j.file}  (${j.via})`, `    … ${j.snippet} …`);
+    if (r.js.length > 25) L.push(`  … and ${r.js.length - 25} more`);
+  }
+  L.push('', 'Not stored, shown as ‹redacted›: values of parameters named like passwords, tokens, keys, sessions or CSRF, JWT and bearer values, and token or hash segments in paths.');
+  return L.join('\n');
+}
+
+function showEndpoint(r, tr) {
+  document.querySelectorAll('#ep-rows tr.sel').forEach((el) => el.classList.remove('sel'));
+  tr.classList.add('sel');
+  epSel = r.key;
+  const text = endpointDetails(r);
+  $('preview').classList.add('open');
+  $('p-title').textContent = `${r.method || '?'} ${r.origin}${r.path}`;
+  const code = $('p-code');
+  code.dataset.full = text;
+  code.textContent = text;
+  code.scrollTop = 0;
+}
+
+/** One line per endpoint: METHOD URL?query=&names=  body: a, b */
+async function copyEndpoints() {
+  const list = visibleEndpoints();
+  const lines = list.map((r) => {
+    const q = paramsOf(r, 'query').map((p) => `${p.name}=`);
+    const b = paramsOf(r, 'body').map((p) => p.name);
+    return `${r.method || '?'} ${r.origin}${r.path}${q.length ? '?' + q.join('&') : ''}${b.length ? `  body: ${b.join(', ')}` : ''}`;
+  });
+  try {
+    await navigator.clipboard.writeText(lines.join('\n'));
+    status(`Copied ${lines.length} endpoints`, 'ok');
+  } catch (e) {
+    status(`Copy failed: ${e.message}`, 'err');
+  }
 }
 
 /* ---------------------------------------------------------------- actions */
@@ -404,6 +709,7 @@ async function tick() {
   if (current) {
     const s = sites.find((x) => x.site === current);
     if (s && s.total !== lastTotal) await loadRows();
+    await refreshEndpoints();
   }
 }
 
@@ -411,6 +717,7 @@ async function tick() {
   await loadSites();
   const params = new URLSearchParams(location.hash.slice(1));
   const site = params.get('site');
+  if (params.get('view') === 'endpoints') view = 'endpoints';
   if (site && sites.some((s) => s.site === site)) {
     await selectSite(site);
     if (params.get('action') === 'fetch') fetchMissing(site, false);
