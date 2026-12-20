@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>JSCollector · Dashboard</title>
+  <link rel="stylesheet" href="ui.css">
+  <style>
+    html, body { height: 100%; }
+    body { display: grid; grid-template-rows: auto 1fr; }
+    header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+    header .spacer { flex: 1; }
+    .actions { display: flex; gap: 6px; align-items: center; }
+    #preview .bar button.icon { width: 26px; height: 26px; }
+    main { display: grid; grid-template-columns: 260px 1fr; min-height: 0; }
+    aside { border-right: 1px solid var(--line); overflow: auto; }
+    aside .site { position: relative; padding: 9px 44px 9px 14px; border-bottom: 1px solid var(--line); cursor: pointer; }
+    /* per-site delete cross: always on the selected site, on hover for the others */
+    aside .site .tw { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); display: none; }
+    aside .site:hover .tw, aside .site.sel .tw, aside .site:focus-within .tw { display: inline-flex; }
+    aside .site button.del { width: 26px; height: 26px; background: transparent; border-color: transparent; color: var(--muted); }
+    aside .site button.del:hover { background: #3a1517; border-color: #6b2326; color: #ff8a8c; }
+    /* tooltip to the left of the cross, so it never overflows the scrolling sidebar */
+    aside .site [data-tip]::after { top: 50%; left: auto; right: calc(100% + 6px); transform: translateY(-50%); }
+    aside .site:hover { background: #1c2025; }
+    aside .site.sel { background: #23282e; box-shadow: inset 3px 0 0 var(--accent); }
+    aside .site .name { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+    aside .site .sub { font-size: 11px; color: var(--muted); }
+    aside .empty { padding: 16px; color: var(--muted); }
+    section { display: grid; grid-template-rows: auto auto 1fr auto; min-height: 0; }
+    .top { padding: 12px 16px 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .top h2 { font: 600 14px var(--mono); margin: 0 10px 0 0; }
+    .filters { display: flex; gap: 8px; padding: 0 16px 10px; align-items: center; }
+    .filters input { max-width: 420px; font: inherit; color: var(--text); background: #0e1013; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; }
+    .filters input:focus { outline: none; border-color: #4a5058; }
+    /* the Matches column only exists while searching */
+    table:not(.searching) .hits { display: none; }
+    td.hits { color: var(--accent); }
+    #preview mark { background: rgba(247, 223, 30, 0.28); color: inherit; border-radius: 2px; box-shadow: 0 0 0 1px rgba(247, 223, 30, 0.45); }
+    #preview mark.first { background: rgba(247, 223, 30, 0.55); }
+    .tablewrap { overflow: auto; border-top: 1px solid var(--line); }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 5px 10px; border-bottom: 1px solid #20242a; vertical-align: top; }
+    th { position: sticky; top: 0; background: var(--bg); color: var(--muted); font-weight: 500; font-size: 12px; z-index: 1; }
+    tr.row { cursor: pointer; }
+    tr.row:hover { background: #1a1e23; }
+    tr.row.sel { background: #222831; }
+    th, td { white-space: nowrap; }
+    /* URL cell takes the free width. A long URL is cut with "…" in a fixed order: the query string
+       first, then the folders, and the file name last. Each level uses the same trick: the part to keep
+       doesn't shrink (flex-shrink 0, capped at 100%), the part next to it shrinks. */
+    td.path { width: 100%; max-width: 0; font-family: var(--mono); font-size: 12px; }
+    td.path .u { display: inline-flex; max-width: 100%; vertical-align: top; color: var(--text); text-decoration: none; }
+    td.path a.u:hover { color: #9ecbff; text-decoration: underline; }
+    td.path .u span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    td.path .u .hn { display: flex; flex: 0 0 auto; max-width: 100%; }
+    td.path .u.has-q .hn { max-width: calc(100% - 2ch); } /* leave room for the query's "…" */
+    td.path .u .q { flex: 0 1 auto; min-width: 2ch; }
+    td.path .u .h { flex: 0 1 auto; }
+    td.path .u .n { flex: 0 0 auto; max-width: 100%; }
+    td.path .u.plain { color: var(--muted); }
+    td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    #preview { border-top: 1px solid var(--line); background: #0d0f12; display: none; max-height: 42vh; min-height: 160px; grid-template-rows: auto 1fr; }
+    #preview.open { display: grid; }
+    #preview .bar { display: flex; gap: 8px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); font-family: var(--mono); font-size: 12px; }
+    #preview .bar .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #preview pre { margin: 0; padding: 10px 12px; overflow: auto; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-all; }
+    #status { font-size: 12px; color: var(--muted); }
+    #status.err { color: #ffb4b4; }
+    #status.ok { color: var(--ok); }
+    .placeholder { padding: 40px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true">
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M4.27 21a2 2 0 0 0 1.73 1H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v3"/><path d="m9 18-1.5-1.5"/><circle cx="5" cy="14" r="3"/></symbol>
+    <symbol id="i-retry" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  </svg>
+  <header>
+    <h1><b>JS</b>Collector</h1>
+    <span id="status"></span>
+    <span class="spacer"></span>
+    <div class="actions tips-end">
+      <span class="tw"><button id="all-zip" class="icon" data-tip="Download ZIP of all sites" aria-label="Download ZIP of all sites"><svg class="ico"><use href="#i-archive"/></svg></button></span>
+      <span class="tw"><button id="clear-all" class="icon danger" data-tip="Clear everything (all sites)" aria-label="Clear everything (all sites)"><svg class="ico"><use href="#i-trash"/></svg></button></span>
+    </div>
+  </header>
+  <main>
+    <aside id="sites"></aside>
+    <section id="detail">
+      <div class="placeholder" id="nosite">Choose a site on the left. Then browse that site with the JSCollector popup set to <b>Record</b> or <b>Passive</b>.</div>
+    </section>
+  </main>
+
+  <template id="detail-tpl">
+    <div class="top">
+      <h2 id="d-site"></h2>
+      <span id="d-stats" class="muted"></span>
+      <span style="flex:1"></span>
+      <div class="actions tips-end">
+        <span class="tw"><button id="d-zip" class="icon primary" data-tip="Download ZIP of this site" aria-label="Download ZIP of this site"><svg class="ico"><use href="#i-download"/></svg></button></span>
+        <span class="tw"><button id="d-fetch" class="icon" data-tip="Fetch lazy refs" aria-label="Fetch lazy refs"><svg class="ico"><use href="#i-search"/></svg><span class="badge" id="d-fetch-n"></span></button></span>
+        <span class="tw"><button id="d-retry" class="icon" data-tip="Retry failed" aria-label="Retry failed"><svg class="ico"><use href="#i-retry"/></svg><span class="badge warn" id="d-retry-n"></span></button></span>
+      </div>
+    </div>
+    <div class="filters">
+      <input type="search" id="f-text" placeholder="Search inside the downloaded JS…" spellcheck="false" autocomplete="off">
+      <span id="f-count" class="muted"></span>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Kind</th><th>URL</th><th class="hits" style="text-align:right">Matches</th><th>Via</th><th style="text-align:right">Size</th><th>Last seen</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div id="preview">
+      <div class="bar"><span class="t" id="p-title"></span><span class="actions tips-end"><span class="tw"><button id="p-copy" class="icon" data-tip="Copy source" aria-label="Copy source"><svg class="ico"><use href="#i-copy"/></svg></button></span><span class="tw"><button id="p-close" class="icon" data-tip="Close preview" aria-label="Close preview"><svg class="ico"><use href="#i-x"/></svg></button></span></span></div>
+      <pre id="p-code"></pre>
+    </div>
+  </template>
+
+  <script type="module" src="dashboard.js"></script>
+</body>
+</html>

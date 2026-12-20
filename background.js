@@ -1,0 +1,562 @@
+// JSCollector service worker.
+//
+// Two capture paths:
+//  1. RECORD (chrome.debugger / CDP) - exact bytes Chrome received for every
+//     script response (GET or POST, cookies, auth headers, one-time URLs), plus
+//     the source of every script V8 parses (inline, eval, new Function, blob:,
+//     scripts that loaded before you hit Record). Auto-attaches to iframes and
+//     workers, and to tabs/popups opened from a recorded tab (login flows).
+//  2. PASSIVE (webRequest) - logs every JS response in every tab and re-fetches
+//     it with your cookies. No debugger banner, but it is a second request.
+// A content script additionally grabs inline <script> blocks and JS URLs
+// referenced in the HTML (the js.py logic) so lazy chunks can be fetched later.
+
+import * as db from './lib/db.js';
+import { extractJsUrls } from './lib/extract.js';
+import { fetchAndStore, storeBody } from './lib/store.js';
+import { inScope, isHttpUrl, isJsMime, isJsPath, limiter, parseScope, siteOf, sleep, timestamp } from './lib/util.js';
+
+/* ------------------------------------------------------------------ settings */
+
+const DEFAULTS = {
+  passive: true, // webRequest logging + re-fetch on every tab
+  recordAll: false, // attach the debugger to every tab
+  autoRecordPopups: true, // follow tabs/windows opened from a recorded tab
+  scope: '', // empty = every site
+};
+let settings = { ...DEFAULTS };
+let scope = [];
+
+function applySettings(s) {
+  settings = { ...DEFAULTS, ...(s || {}) };
+  scope = parseScope(settings.scope);
+}
+
+const ready = (async () => {
+  try {
+    const { settings: s } = await chrome.storage.local.get('settings');
+    applySettings(s);
+    await restoreRecording();
+  } catch (e) {
+    console.warn('JSCollector init', e);
+  }
+})();
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes.settings) return;
+  const before = settings;
+  applySettings(changes.settings.newValue);
+  if (settings.recordAll && !before.recordAll) recordAllTabs();
+  if (!settings.recordAll && before.recordAll) stopAllRecording();
+});
+
+chrome.runtime.onInstalled.addListener(async () => {
+  const { settings: s } = await chrome.storage.local.get('settings');
+  if (!s) await chrome.storage.local.set({ settings: DEFAULTS });
+});
+
+/* -------------------------------------------------------- top-level page URL */
+
+const tabUrls = new Map(); // tabId -> URL of the top-level page
+
+async function topUrlOf(tabId) {
+  if (tabId == null || tabId < 0) return '';
+  if (tabUrls.has(tabId)) return tabUrls.get(tabId);
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const url = tab.url || tab.pendingUrl || '';
+    if (url) tabUrls.set(tabId, url);
+    return url;
+  } catch {
+    return '';
+  }
+}
+
+// The main-frame response arrives before any of its scripts, so this is the
+// most reliable moment to learn which site the following scripts belong to.
+chrome.webRequest.onResponseStarted.addListener(
+  (d) => {
+    if (d.tabId >= 0 && d.frameId === 0 && d.documentLifecycle !== 'prerender') tabUrls.set(d.tabId, d.url);
+  },
+  { urls: ['<all_urls>'], types: ['main_frame'] }
+);
+
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (info.url) tabUrls.set(tabId, info.url);
+  if (info.url && isHttpUrl(info.url) && !recording.has(tabId) && settings.recordAll && inScope(siteOf(info.url), scope)) {
+    startRecording(tabId).catch(() => {});
+  }
+  if (info.status === 'complete') refreshBadge(tabId, tab.url);
+});
+
+chrome.tabs.onActivated.addListener(({ tabId }) => refreshBadge(tabId));
+
+chrome.tabs.onCreated.addListener((tab) => {
+  const fromRecorded = tab.openerTabId != null && recording.has(tab.openerTabId);
+  const url = tab.pendingUrl || tab.url || '';
+  // Popups from a recorded tab (OAuth/SSO) are attached right away, before they
+  // navigate, so their first scripts are not missed. For "record every tab",
+  // wait for an http(s) in-scope URL (onUpdated handles that).
+  const maybeWeb = !url || url === 'about:blank' || isHttpUrl(url); // skip chrome://, extension pages
+  if ((fromRecorded && settings.autoRecordPopups && maybeWeb) || (settings.recordAll && isHttpUrl(url) && inScope(siteOf(url), scope))) {
+    startRecording(tab.id).catch(() => {});
+  }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  tabUrls.delete(tabId);
+  if (recording.delete(tabId)) persistRecording();
+});
+
+/* ------------------------------------------------------------------- badge */
+
+const badgeTimers = new Map();
+
+async function refreshBadge(tabId, url) {
+  try {
+    const site = siteOf(url || (await topUrlOf(tabId)));
+    const n = site ? await db.countBodies(site) : 0;
+    await chrome.action.setBadgeText({ tabId, text: n ? (n > 9999 ? '9k+' : String(n)) : recording.has(tabId) ? 'REC' : '' });
+    await chrome.action.setBadgeBackgroundColor({ tabId, color: recording.has(tabId) ? '#d93025' : '#3c4043' });
+  } catch {
+    /* tab gone */
+  }
+}
+
+function bumpBadge(site) {
+  if (badgeTimers.has(site)) return;
+  badgeTimers.set(
+    site,
+    setTimeout(() => {
+      badgeTimers.delete(site);
+      for (const [tabId, url] of tabUrls) if (siteOf(url) === site) refreshBadge(tabId, url);
+    }, 800)
+  );
+}
+
+async function save(rec) {
+  const res = await storeBody(rec);
+  if (res.isNew) bumpBadge(rec.site);
+  return res;
+}
+
+/* ----------------------------------------------------- RECORD: chrome.debugger */
+
+// tabId -> { methods: Map(reqKey -> method), pending: Map(reqKey -> info),
+//            jsUrls: Set(url seen as JS response), bodyUrls: Set(url with exact body) }
+const recording = new Map();
+const cdp = limiter(8); // cap concurrent getResponseBody/getScriptSource calls
+
+async function persistRecording() {
+  await chrome.storage.session.set({ recordingTabs: [...recording.keys()] }).catch(() => {});
+}
+
+async function restoreRecording() {
+  const { recordingTabs = [] } = await chrome.storage.session.get('recordingTabs').catch(() => ({}));
+  for (const tabId of recordingTabs) startRecording(tabId).catch(() => {});
+  if (settings.recordAll) recordAllTabs();
+}
+
+function newTabState() {
+  return { methods: new Map(), pending: new Map(), jsUrls: new Set(), bodyUrls: new Set() };
+}
+
+async function startRecording(tabId, { reload = false } = {}) {
+  if (tabId == null || tabId < 0) throw new Error('No tab');
+  if (recording.has(tabId)) {
+    if (reload) await chrome.tabs.reload(tabId, { bypassCache: true });
+    return { ok: true, already: true };
+  }
+  const target = { tabId };
+  try {
+    await chrome.debugger.attach(target, '1.3');
+  } catch (e) {
+    // After a service-worker restart we may still be attached from before.
+    if (!/already attached/i.test(e.message)) throw e;
+  }
+  recording.set(tabId, newTabState());
+  persistRecording();
+  await setupSession(target, false);
+  refreshBadge(tabId);
+  if (reload) await chrome.tabs.reload(tabId, { bypassCache: true });
+  return { ok: true };
+}
+
+async function stopRecording(tabId) {
+  recording.delete(tabId);
+  persistRecording();
+  await chrome.debugger.detach({ tabId }).catch(() => {});
+  refreshBadge(tabId);
+}
+
+async function stopAllRecording() {
+  for (const tabId of [...recording.keys()]) await stopRecording(tabId);
+}
+
+async function recordAllTabs() {
+  const tabs = await chrome.tabs.query({});
+  for (const t of tabs) {
+    if (isHttpUrl(t.url) && inScope(siteOf(t.url), scope) && !recording.has(t.id)) startRecording(t.id).catch(() => {});
+  }
+}
+
+/** Enable capture on the tab itself or on an auto-attached child (iframe / worker). */
+async function setupSession(target, isChild) {
+  const send = (method, params) => chrome.debugger.sendCommand(target, method, params).catch(() => {});
+  try {
+    await send('Network.enable', { maxTotalBufferSize: 256 * 1024 * 1024, maxResourceBufferSize: 64 * 1024 * 1024 });
+    // Debugger.enable replays scriptParsed for every script already in the
+    // page, so recording after the page loaded still captures everything.
+    await send('Debugger.enable', {});
+    await send('Debugger.setSkipAllPauses', { skip: true }); // ignore `debugger;` traps
+    await send('Debugger.setBreakpointsActive', { active: false });
+    await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+  } finally {
+    if (isChild) await send('Runtime.runIfWaitingForDebugger');
+  }
+}
+
+chrome.debugger.onDetach.addListener((source, reason) => {
+  if (source.tabId == null || !recording.has(source.tabId)) return;
+  recording.delete(source.tabId);
+  persistRecording();
+  refreshBadge(source.tabId);
+  // The user clicked "Cancel" on Chrome's "is debugging this browser" bar:
+  // don't fight them by re-attaching every tab.
+  if (reason === 'canceled_by_user' && settings.recordAll) {
+    chrome.storage.local.set({ settings: { ...settings, recordAll: false } });
+  }
+});
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  const tabId = source.tabId;
+  const st = recording.get(tabId);
+  if (!st) return;
+  const sess = source.sessionId ? { tabId, sessionId: source.sessionId } : { tabId };
+  const key = (id) => `${source.sessionId || ''}:${id}`;
+
+  switch (method) {
+    case 'Target.attachedToTarget':
+      setupSession({ tabId, sessionId: params.sessionId }, true);
+      break;
+
+    case 'Debugger.paused': // safety net for pauses that slip in before setSkipAllPauses
+      chrome.debugger.sendCommand(sess, 'Debugger.resume').catch(() => {});
+      break;
+
+    case 'Network.requestWillBeSent':
+      st.methods.set(key(params.requestId), params.request.method);
+      break;
+
+    case 'Network.responseReceived': {
+      const r = params.response;
+      if (!r || !r.url || /^(?:chrome|chrome-extension|devtools):/i.test(r.url)) break;
+      if (r.status >= 400) break;
+      const mime = r.mimeType || '';
+      const looksJs =
+        params.type === 'Script' || isJsMime(mime) || (isJsPath(r.url) && (!mime || /text\/plain|octet-stream/i.test(mime)));
+      if (!looksJs) break;
+      st.jsUrls.add(r.url);
+      st.pending.set(key(params.requestId), {
+        url: r.url,
+        mime,
+        status: r.status,
+        method: st.methods.get(key(params.requestId)) || 'GET',
+        topUrl: tabUrls.get(tabId) || '',
+      });
+      break;
+    }
+
+    case 'Network.loadingFinished': {
+      const k = key(params.requestId);
+      st.methods.delete(k);
+      const info = st.pending.get(k);
+      if (!info) break;
+      st.pending.delete(k);
+      cdp(() => captureResponseBody(sess, tabId, params.requestId, info));
+      break;
+    }
+
+    case 'Network.loadingFailed':
+      st.methods.delete(key(params.requestId));
+      st.pending.delete(key(params.requestId));
+      break;
+
+    case 'Debugger.scriptParsed':
+      onScriptParsed(sess, tabId, params);
+      break;
+  }
+});
+
+function decodeBase64Text(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
+async function captureResponseBody(sess, tabId, requestId, info) {
+  const topUrl = info.topUrl || (await topUrlOf(tabId));
+  const site = siteOf(topUrl);
+  if (!site || !inScope(site, scope)) return;
+  try {
+    const { body, base64Encoded } = await chrome.debugger.sendCommand(sess, 'Network.getResponseBody', { requestId });
+    const text = base64Encoded ? decodeBase64Text(body) : body;
+    if (!text) return;
+    recording.get(tabId)?.bodyUrls.add(info.url);
+    await save({ site, url: info.url, pageUrl: topUrl, kind: 'external', via: 'debugger', method: info.method, status: info.status, mime: info.mime, body: text });
+  } catch {
+    // Body evicted (fast navigation) -> fall back to a normal re-fetch.
+    await db.addUrls(site, [{ url: info.url, kind: 'external', via: 'debugger', method: info.method, status: info.status, mime: info.mime, pageUrl: topUrl }]);
+    if (info.method === 'GET') queueFetch(site, info.url, topUrl, info.mime);
+  }
+}
+
+async function onScriptParsed(sess, tabId, p) {
+  const url = p.url || '';
+  if (/^(?:chrome|chrome-extension|chrome-untrusted|devtools|extensions):/i.test(url)) return;
+  if (p.executionContextAuxData && p.executionContextAuxData.isDefault === false) return; // extension isolated worlds
+  if (p.scriptLanguage === 'WebAssembly' || p.length === 0) return;
+
+  const st = recording.get(tabId);
+  if (!st) return;
+  const topUrl = tabUrls.get(tabId) || (await topUrlOf(tabId));
+  const site = siteOf(topUrl);
+  if (!site || !inScope(site, scope)) return;
+
+  let kind = 'dynamic';
+  if (isHttpUrl(url)) kind = st.jsUrls.has(url) || isJsPath(url) ? 'external' : 'inline';
+
+  if (kind === 'external') {
+    // Prefer the exact network bytes; only fall back to the parsed source if
+    // the response was not captured (e.g. it loaded before Record started).
+    await sleep(1500);
+    if (st.bodyUrls.has(url) || recording.get(tabId) !== st) return;
+  }
+
+  await cdp(async () => {
+    let src;
+    try {
+      ({ scriptSource: src } = await chrome.debugger.sendCommand(sess, 'Debugger.getScriptSource', { scriptId: p.scriptId }));
+    } catch {
+      return;
+    }
+    if (!src) return;
+    if (kind === 'external') st.bodyUrls.add(url);
+    await save({
+      site,
+      url: kind === 'inline' ? '' : url,
+      pageUrl: kind === 'inline' ? url : topUrl,
+      kind,
+      via: kind === 'external' ? 'debugger-source' : 'debugger',
+      method: '',
+      status: 0,
+      mime: '',
+      body: src,
+    });
+  });
+}
+
+/* -------------------------------------------------------- PASSIVE: webRequest */
+
+const recentFetch = new Map(); // `${site}|${url}` -> time of last re-fetch
+const fetchSlot = limiter(4);
+const REFETCH_AFTER = 10 * 60 * 1000;
+
+function queueFetch(site, url, pageUrl, mime) {
+  const k = `${site}|${url}`;
+  const last = recentFetch.get(k);
+  if (last && Date.now() - last < REFETCH_AFTER) return;
+  recentFetch.set(k, Date.now());
+  if (recentFetch.size > 20000) recentFetch.clear();
+  fetchSlot(async () => {
+    const res = await fetchAndStore({ site, url, pageUrl, mime });
+    if (res.ok && res.isNew) bumpBadge(site);
+  });
+}
+
+function header(headers, name) {
+  const h = (headers || []).find((x) => x.name.toLowerCase() === name);
+  return h ? h.value || '' : '';
+}
+
+chrome.webRequest.onCompleted.addListener(
+  (d) => {
+    if (d.initiator && d.initiator.startsWith('chrome-extension://')) return; // our own re-fetches
+    if (!isHttpUrl(d.url) || d.statusCode >= 400 || !d.statusCode) return;
+    const ct = header(d.responseHeaders, 'content-type');
+    const looksJs = d.type === 'script' || isJsMime(ct) || (isJsPath(d.url) && !/html|json|css|image|font/i.test(ct));
+    if (!looksJs) return;
+    onPassiveScript(d, ct);
+  },
+  { urls: ['<all_urls>'] },
+  ['responseHeaders']
+);
+
+async function onPassiveScript(d, ct) {
+  await ready;
+  if (!settings.passive) return;
+  if (d.tabId >= 0 && recording.has(d.tabId)) return; // the debugger already has the exact bytes
+  const topUrl = d.tabId >= 0 ? await topUrlOf(d.tabId) : d.initiator || '';
+  const site = siteOf(topUrl) || siteOf(d.initiator || '');
+  if (!site || !inScope(site, scope)) return;
+  await db.addUrls(site, [{ url: d.url, kind: 'external', via: 'network', method: d.method, status: d.statusCode, mime: ct, pageUrl: topUrl }]);
+  bumpBadge(site);
+  if (d.method !== 'GET') {
+    await db.markError(site, d.url, `${d.method} response: use Record mode to capture its exact body`);
+    return;
+  }
+  // queueFetch re-checks a URL at most every 10 minutes, so a script whose
+  // content changes after login is picked up as a new version.
+  queueFetch(site, d.url, topUrl, ct);
+}
+
+/* ---------------------------------------------- content script: DOM + js.py */
+
+async function onDomScan(msg, sender) {
+  await ready;
+  const tabId = sender.tab?.id;
+  const topUrl = sender.tab?.url || msg.pageUrl;
+  const site = siteOf(topUrl);
+  if (!site || !inScope(site, scope)) return { ok: false };
+  if (!settings.passive && !recording.has(tabId)) return { ok: false };
+
+  for (const code of msg.inline || []) {
+    await save({ site, url: '', pageUrl: msg.pageUrl, kind: 'inline', via: 'dom', body: code });
+  }
+  const refs = new Set((msg.srcs || []).filter(isHttpUrl));
+  if (msg.html) for (const u of extractJsUrls(msg.html, msg.pageUrl)) refs.add(u);
+  if (refs.size) {
+    await db.addUrls(site, [...refs].map((url) => ({ url, kind: 'referenced', via: 'dom', pageUrl: msg.pageUrl })));
+    bumpBadge(site);
+  }
+  return { ok: true };
+}
+
+/* --------------------------------------------------------- ZIP via offscreen */
+
+const pendingBlobs = new Map(); // downloadId -> blob URL living in the offscreen doc
+let offscreenCreating = null;
+let exportsRunning = 0;
+
+async function ensureOffscreen() {
+  const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+  if (contexts.length) return;
+  if (!offscreenCreating) {
+    offscreenCreating = chrome.offscreen
+      .createDocument({ url: 'offscreen.html', reasons: ['BLOBS'], justification: 'Build the ZIP of captured JavaScript files.' })
+      .finally(() => (offscreenCreating = null));
+  }
+  await offscreenCreating;
+}
+
+async function askOffscreen(msg) {
+  // The offscreen page's listener may not be registered the instant it is created.
+  for (let i = 0; ; i++) {
+    try {
+      return await chrome.runtime.sendMessage(msg);
+    } catch (e) {
+      if (i >= 20 || !/receiving end/i.test(e.message)) throw e;
+      await sleep(100);
+    }
+  }
+}
+
+async function maybeCloseOffscreen() {
+  if (exportsRunning || pendingBlobs.size) return;
+  await chrome.offscreen.closeDocument().catch(() => {});
+}
+
+async function exportZip(site) {
+  exportsRunning++;
+  try {
+    await ensureOffscreen();
+    const res = await askOffscreen({ target: 'offscreen', type: 'build-zip', site });
+    if (!res || res.error) throw new Error(res?.error || 'Could not build ZIP');
+    if (!res.scripts) {
+      chrome.runtime.sendMessage({ target: 'offscreen', type: 'revoke', url: res.url }).catch(() => {});
+      return { ok: false, error: 'Nothing captured for this site yet.' };
+    }
+    const filename = `JSCollector/${res.folder}_${timestamp()}.zip`;
+    const downloadId = await chrome.downloads.download({ url: res.url, filename, conflictAction: 'uniquify', saveAs: false });
+    pendingBlobs.set(downloadId, res.url);
+    return { ok: true, downloadId, filename, scripts: res.scripts, bytes: res.bytes };
+  } finally {
+    exportsRunning--;
+    maybeCloseOffscreen();
+  }
+}
+
+chrome.downloads.onChanged.addListener((d) => {
+  if (!pendingBlobs.has(d.id) || !d.state) return;
+  if (d.state.current !== 'complete' && d.state.current !== 'interrupted') return;
+  const url = pendingBlobs.get(d.id);
+  pendingBlobs.delete(d.id);
+  chrome.runtime.sendMessage({ target: 'offscreen', type: 'revoke', url }).catch(() => {});
+  setTimeout(maybeCloseOffscreen, 1000);
+});
+
+/* ---------------------------------------------------------------- messages */
+
+async function status(tabId) {
+  await ready;
+  const url = tabId != null ? await topUrlOf(tabId) : '';
+  const site = siteOf(url);
+  const rows = site ? await db.siteMeta(site) : [];
+  const withBody = rows.filter((r) => r.hasBody);
+  return {
+    site,
+    url,
+    recording: recording.has(tabId),
+    recordingTabs: recording.size,
+    attachable: isHttpUrl(url),
+    inScope: inScope(site, scope),
+    counts: {
+      scripts: withBody.length,
+      bytes: withBody.reduce((n, r) => n + (r.size || 0), 0),
+      inline: withBody.filter((r) => r.kind === 'inline').length,
+      dynamic: withBody.filter((r) => r.kind === 'dynamic').length,
+      referenced: rows.filter((r) => !r.hasBody && !r.error).length,
+      failed: rows.filter((r) => !r.hasBody && r.error).length,
+    },
+    settings,
+  };
+}
+
+async function handle(msg, sender) {
+  switch (msg.type) {
+    case 'cs-hello': {
+      await ready;
+      const site = siteOf(sender.tab?.url || msg.pageUrl);
+      return { enabled: !!site && inScope(site, scope) && (settings.passive || recording.has(sender.tab?.id)) };
+    }
+    case 'cs-scan':
+      return onDomScan(msg, sender);
+    case 'status':
+      return status(msg.tabId);
+    case 'record-start':
+      await ready;
+      return startRecording(msg.tabId, { reload: !!msg.reload });
+    case 'record-stop':
+      await stopRecording(msg.tabId);
+      return { ok: true };
+    case 'export-zip':
+      return exportZip(msg.site);
+    case 'refresh-badges': {
+      const tabs = await chrome.tabs.query({});
+      tabs.forEach((t) => refreshBadge(t.id, t.url));
+      return { ok: true };
+    }
+    default:
+      return { error: `unknown message ${msg.type}` };
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || msg.target !== 'bg') return false;
+  handle(msg, sender).then(sendResponse, (e) => sendResponse({ ok: false, error: e.message || String(e) }));
+  return true;
+});
+
+// Handy from the service-worker console: JSC.startRecording(tabId), JSC.db.siteStats()
+globalThis.JSC = { db, startRecording, stopRecording, exportZip, status, settings: () => settings, recordingTabs: () => [...recording.keys()] };

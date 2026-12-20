@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "JSCollector",
+  "version": "1.0.0",
+  "description": "Capture and download every JavaScript file a site loads: post-login, lazy-loaded, inline, eval'd and POST responses.",
+  "minimum_chrome_version": "125",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "JSCollector",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "debugger",
+    "webRequest",
+    "tabs",
+    "storage",
+    "unlimitedStorage",
+    "downloads",
+    "offscreen"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ]
+}
