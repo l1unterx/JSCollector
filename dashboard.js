@@ -77,8 +77,9 @@ async function loadSites() {
   $('all-zip').disabled = $('clear-all').disabled = !sites.length;
   const aside = $('sites');
   aside.textContent = '';
+  $('sites-n').textContent = sites.length || '';
   if (!sites.length) {
-    aside.innerHTML = '<div class="empty">Nothing captured yet.</div>';
+    aside.innerHTML = '<div class="empty">Nothing captured yet. Browse a site with Passive capture on, or press Record this tab in the popup.</div>';
     return;
   }
   for (const s of sites) {
@@ -86,8 +87,17 @@ async function loadSites() {
     el.className = 'site' + (s.site === current ? ' sel' : '');
     el.innerHTML = `<div class="name"></div><div class="sub"></div>`;
     el.querySelector('.name').textContent = s.site;
-    el.querySelector('.sub').textContent =
-      `${s.bodies} scripts · ${formatBytes(s.bytes)}` + (s.referenced ? ` · ${s.referenced} lazy` : '') + (s.failed ? ` · ${s.failed} failed` : '');
+    const sub = el.querySelector('.sub');
+    const stat = (text, cls = '') => {
+      const b = document.createElement('span');
+      if (cls) b.className = cls;
+      b.textContent = text;
+      sub.appendChild(b);
+    };
+    stat(`${s.bodies} ${s.bodies === 1 ? 'script' : 'scripts'}`);
+    stat(formatBytes(s.bytes));
+    if (s.referenced) stat(`${s.referenced} lazy`, 'lazy');
+    if (s.failed) stat(`${s.failed} failed`, 'bad');
     el.onclick = () => selectSite(s.site);
     const tw = document.createElement('span');
     tw.className = 'tw';
@@ -108,7 +118,7 @@ async function deleteSite(site) {
   if (site === current) {
     current = null;
     history.replaceState(null, '', location.pathname);
-    $('detail').innerHTML = '<div class="placeholder">Deleted.</div>';
+    $('detail').innerHTML = '<div class="placeholder"><strong>Site deleted</strong><span>Choose another site on the left.</span></div>';
   }
   status(`Deleted ${site}`, 'ok');
   send({ type: 'refresh-badges' });
@@ -133,7 +143,8 @@ function mountDetail() {
   };
   $('v-scripts').onclick = () => setView('scripts');
   $('v-endpoints').onclick = () => setView('endpoints');
-  $('f-src').onchange = $('f-own').onchange = () => renderEndpoints();
+  for (const el of document.querySelectorAll('input[name="f-src"]')) el.onchange = () => renderEndpoints();
+  $('f-own').onchange = () => renderEndpoints();
   $('ep-copy').onclick = copyEndpoints;
   $('ep-info').onclick = infoGather;
   $('ep-params').onclick = grabParams;
@@ -174,7 +185,7 @@ async function selectSite(site) {
   epSel = null;
   epRows = [];
   epSig = '';
-  $('v-endpoints-n').textContent = '';
+  for (const id of ['v-endpoints-n', 'f-src-all', 'f-src-traffic', 'f-src-js']) $(id).textContent = '';
   await loadRows();
   document.querySelectorAll('aside .site').forEach((el) => el.classList.toggle('sel', el.querySelector('.name').textContent === site));
   if (view === 'endpoints') await loadEndpoints();
@@ -186,7 +197,7 @@ async function loadRows() {
   const body = rows.filter((r) => r.hasBody);
   const lazy = rows.filter((r) => !r.hasBody && !r.error).length;
   const failed = rows.filter((r) => !r.hasBody && r.error).length;
-  $('d-stats').textContent = `${body.length} scripts · ${formatBytes(body.reduce((n, r) => n + (r.size || 0), 0))} · ${lazy} lazy refs · ${failed} failed`;
+  renderStats(body.length, body.reduce((n, r) => n + (r.size || 0), 0), lazy, failed);
   $('v-scripts-n').textContent = rows.length || '';
   $('d-zip').disabled = !body.length;
   $('d-fetch').disabled = !lazy || busy;
@@ -196,6 +207,24 @@ async function loadRows() {
   $('d-retry-n').textContent = failed || '';
   setTip($('d-retry'), failed ? `Retry ${failed} failed` : 'Retry failed (none)');
   renderRows();
+}
+
+/** "52 scripts · 1.6 MB", plus lazy refs and failures only when there are some. */
+function renderStats(scripts, bytes, lazy, failed) {
+  const el = $('d-stats');
+  el.textContent = '';
+  const add = (value, label = '', cls = '') => {
+    const s = document.createElement('span');
+    if (cls) s.className = cls;
+    const b = document.createElement('b');
+    b.textContent = value;
+    s.append(b, label && ` ${label}`);
+    el.appendChild(s);
+  };
+  add(scripts.toLocaleString(), scripts === 1 ? 'script' : 'scripts');
+  add(formatBytes(bytes));
+  if (lazy) add(lazy.toLocaleString(), lazy === 1 ? 'lazy ref' : 'lazy refs', 'lazy');
+  if (failed) add(failed.toLocaleString(), 'failed', 'bad');
 }
 
 /** The URL a row shows: the script URL, or for inline / eval code the page it ran on. */
@@ -502,16 +531,27 @@ function endpointSearchText(r) {
   return r._text;
 }
 
-function visibleEndpoints() {
+/** Endpoints that pass the search box and "Own domains" (the source filter comes on top). */
+function filteredEndpoints() {
   const q = $('f-text').value.trim().toLowerCase();
-  const src = $('f-src').value;
   const own = $('f-own').checked;
-  return epRows.filter(
-    (r) =>
-      (!src || (src === 'traffic' ? !!r.traffic : !r.traffic)) &&
-      (!own || isSameSite(r.origin, current)) &&
-      (!q || endpointSearchText(r).includes(q))
-  );
+  return epRows.filter((r) => (!own || isSameSite(r.origin, current)) && (!q || endpointSearchText(r).includes(q)));
+}
+
+/** '' (all), 'traffic' or 'js': the checked source radio. */
+const sourceFilter = () => document.querySelector('input[name="f-src"]:checked')?.value || '';
+const inSource = (r, src) => !src || (src === 'traffic' ? !!r.traffic : !r.traffic);
+
+function visibleEndpoints() {
+  const src = sourceFilter();
+  return filteredEndpoints().filter((r) => inSource(r, src));
+}
+
+function clearEndpointFilters() {
+  $('f-text').value = '';
+  $('f-own').checked = false;
+  document.querySelector('input[name="f-src"][value=""]').checked = true;
+  renderEndpoints();
 }
 
 function endpointCell(r) {
@@ -567,16 +607,40 @@ function pill(cls, text) {
   return s;
 }
 
+/** A full-width message row for an empty table, with a "Clear filters" button when filters hid everything. */
+function emptyRow(cols, text, clearable) {
+  const tr = document.createElement('tr');
+  const td = document.createElement('td');
+  td.className = 'empty';
+  td.colSpan = cols;
+  td.textContent = text;
+  if (clearable) {
+    const b = document.createElement('button');
+    b.textContent = 'Clear filters';
+    b.onclick = clearEndpointFilters;
+    td.appendChild(b);
+  }
+  tr.appendChild(td);
+  return tr;
+}
+
 function renderEndpoints() {
-  const list = visibleEndpoints();
-  const seen = epRows.filter((r) => r.traffic).length;
-  $('f-count').textContent = epRows.length
-    ? (list.length === epRows.length ? `${epRows.length} endpoints` : `${list.length} of ${epRows.length} endpoints`) +
-      ` · ${seen} in traffic · ${epRows.length - seen} JS only` +
-      (list.length > MAX_ROWS ? ` (showing ${MAX_ROWS})` : '')
-    : 'No endpoints yet. Browse the site with Passive capture or Record on, and API calls show up here.';
+  const base = filteredEndpoints();
+  const src = sourceFilter();
+  const list = base.filter((r) => inSource(r, src));
+  // Each source option counts what it would show with the other filters as they are.
+  const seen = base.filter((r) => r.traffic).length;
+  const has = epRows.length > 0;
+  $('f-src-all').textContent = has ? base.length.toLocaleString() : '';
+  $('f-src-traffic').textContent = has ? seen.toLocaleString() : '';
+  $('f-src-js').textContent = has ? (base.length - seen).toLocaleString() : '';
+  const count = [];
+  if (list.length !== epRows.length) count.push(`${list.length.toLocaleString()} of ${epRows.length.toLocaleString()} shown`);
+  if (list.length > MAX_ROWS) count.push(`listing the first ${MAX_ROWS.toLocaleString()}`);
+  $('f-count').textContent = count.join(' · ');
   $('f-count').title = $('f-count').textContent;
   const frag = document.createDocumentFragment();
+  if (!list.length) frag.appendChild(emptyRow(6, has ? 'No endpoints match these filters.' : 'No endpoints yet. Browse the site with Passive capture or Record on, and API calls show up here.', has));
   for (const r of list.slice(0, MAX_ROWS)) {
     const tr = document.createElement('tr');
     tr.className = 'row' + (r.key === epSel ? ' sel' : '');
@@ -905,12 +969,25 @@ $('clear-all').onclick = async () => {
   if (!ok) return;
   await db.clearAll();
   current = null;
-  $('detail').innerHTML = '<div class="placeholder">Cleared.</div>';
+  $('detail').innerHTML = '<div class="placeholder"><strong>Everything is cleared</strong><span>Open a site, click the JSCollector icon and press <b>Record this tab</b> to start again.</span></div>';
   send({ type: 'refresh-badges' });
   loadSites();
 };
 
 /* ------------------------------------------------------------------- boot */
+
+// "/" jumps to the search box, as in DevTools and most code hosts.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+  // Typing fields keep their "/", but a focused radio or checkbox (a filter just clicked) does not.
+  const typing = 'input:not([type=radio]):not([type=checkbox]), textarea, select, [contenteditable]';
+  if (e.target.closest?.(typing) || document.querySelector('dialog[open]')) return;
+  const box = $('f-text');
+  if (!box) return;
+  e.preventDefault();
+  box.focus();
+  box.select();
+});
 
 async function tick() {
   if (busy || document.hidden) return;

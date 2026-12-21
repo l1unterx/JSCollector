@@ -5,27 +5,53 @@
   <title>JSCollector</title>
   <link rel="stylesheet" href="ui.css">
   <style>
-    body { width: 340px; padding: 14px; }
-    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+    /* the popup is small: smaller orbs, placed so the light falls behind the logo and the site card */
+    body { --o1: 150px; --o2: 190px; --o3: 230px; --o4: 120px; width: 360px; padding: 14px 14px 16px; display: grid; gap: 12px; }
+    header { display: flex; justify-content: space-between; align-items: center; padding: 2px 2px 0 2px; }
     header .tools { display: flex; gap: 6px; }
-    button.icon[aria-expanded='true'] { background: #2d3239; border-color: #444a52; color: var(--accent); }
-    .site { font-family: var(--mono); font-size: 12px; word-break: break-all; }
-    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 10px 0 12px; }
-    .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
-    .stat b { display: block; font-size: 16px; }
-    .stat span { font-size: 11px; color: var(--muted); }
-    .actions { display: flex; gap: 8px; margin-bottom: 10px; }
-    .actions button.icon { width: 38px; height: 34px; }
+    button.icon[aria-expanded='true'] { background: rgba(247, 223, 30, 0.12); border-color: rgba(247, 223, 30, 0.45); color: var(--amber); }
+
+    /* Site card: where you are, whether it is recording, what has been caught */
+    .lens { display: grid; gap: 14px; padding: 14px 16px 14px; transition: border-color 0.3s, box-shadow 0.3s; }
+    .where { display: flex; align-items: center; gap: 9px; min-width: 0; }
+    .site { flex: 1; min-width: 0; font: 600 13.5px/1.35 var(--sans); letter-spacing: -0.005em; word-break: break-all; }
+    .site.muted { font-weight: 400; font-size: 12.5px; }
+    .live { display: none; flex: none; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; font: 650 10.5px/1 var(--sans); color: #ffd9de; background: rgba(255, 93, 115, 0.16); border: 1px solid rgba(255, 93, 115, 0.42); }
+    .lens:has(.dot.on) { border-color: rgba(255, 140, 155, 0.45) rgba(255, 93, 115, 0.22) rgba(255, 93, 115, 0.16) rgba(255, 93, 115, 0.3); box-shadow: var(--lift), 0 0 44px -14px rgba(255, 93, 115, 0.65); }
+    .lens:has(.dot.on) .live { display: inline-flex; }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); }
+    .stat { padding: 0 12px; min-width: 0; }
+    .stat:first-child { padding-left: 0; }
+    .stat + .stat { border-left: 1px solid rgba(255, 255, 255, 0.08); }
+    .stat b { display: block; font: 650 22px/1.15 var(--sans); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .stat span { font-size: 11.5px; color: var(--muted); }
+
+    /* Primary actions: icon + words, so the two things you came here for are obvious */
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .actions button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 12px; border-radius: 12px; font-weight: 600; white-space: nowrap; }
+    .actions .ico { width: 15px; height: 15px; }
     button.rec .i-pause, button.rec.on .i-play { display: none; }
     button.rec.on .i-pause { display: block; }
-    .hint { font-size: 11px; color: var(--muted); margin: 2px 0 10px; }
-    .msg { min-height: 16px; font-size: 12px; margin: 6px 0; }
-    .msg.err { color: #ffb4b4; }
-    .msg.ok { color: var(--ok); }
-    .settings { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 12px; }
-    .settings h2 { font-size: 12px; font-weight: 600; color: var(--muted); margin: 0 0 8px; }
-    .settings label.check { margin-bottom: 8px; }
-    .small { font-size: 11px; }
+
+    .reload { padding: 0 2px; align-items: center; }
+    .reload input { margin: 0; }
+    .hint { margin: -4px 2px 0; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+    body:has(#settings:not([hidden])) .hint { display: none; } /* keep the popup under Chrome's 600px limit */
+
+    .msg { padding: 9px 12px; border-radius: var(--r-ctl); font-size: 12px; line-height: 1.45; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.09); animation: fade-in 0.2s ease-out; }
+    .msg:empty { display: none; }
+    .msg.err { color: #ffc2ca; background: rgba(255, 93, 115, 0.1); border-color: rgba(255, 93, 115, 0.35); }
+    .msg.ok { color: #c4f5df; background: rgba(52, 211, 153, 0.09); border-color: rgba(52, 211, 153, 0.32); }
+
+    /* Settings: switches on the right, what each one does under its name */
+    .settings { display: grid; gap: 2px; padding: 8px 14px 14px; animation: fade-in 0.18s ease-out; }
+    .settings label.check { flex-direction: row-reverse; justify-content: space-between; gap: 14px; padding: 9px 0; }
+    .settings label.check + label.check { border-top: 1px solid rgba(255, 255, 255, 0.06); }
+    .settings label.check > span { display: grid; gap: 2px; }
+    .settings .desc { font-size: 11.5px; line-height: 1.45; color: var(--muted); }
+    .scope { display: grid; gap: 7px; padding-top: 11px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+    .scope label { display: grid; gap: 2px; }
+    .scope input { font-family: var(--mono); font-size: 12px; }
   </style>
 </head>
 <body>
@@ -41,28 +67,30 @@
     <span class="tools tips-end"><span class="tw"><button id="settings-btn" class="icon" data-tip="Settings" aria-label="Settings" aria-expanded="false" aria-controls="settings"><svg class="ico"><use href="#i-settings"/></svg></button></span><span class="tw"><button id="dashboard" class="icon" data-tip="Open the dashboard" aria-label="Open the dashboard"><svg class="ico"><use href="#i-dashboard"/></svg></button></span></span>
   </header>
 
-  <section id="settings" class="settings" hidden>
-    <h2>Settings</h2>
-    <label class="check"><input type="checkbox" id="s-passive"><span>Passive capture on every tab<br><span class="muted small">Logs every JS response and fetches it again with your cookies. No debugger bar.</span></span></label>
-    <label class="check"><input type="checkbox" id="s-recordAll"><span>Record every tab<br><span class="muted small">Attaches the debugger to all tabs. Most complete capture.</span></span></label>
-    <label class="check"><input type="checkbox" id="s-popups"><span>Also record tabs and popups opened from a recorded tab<br><span class="muted small">Covers OAuth/SSO login flows.</span></span></label>
-    <div class="small muted" style="margin:6px 0 4px">Scope: only capture these sites and their subdomains. Leave empty to capture every site.</div>
-    <input type="text" id="s-scope" placeholder="example.com, target.io">
+  <section id="settings" class="settings glass" hidden>
+    <label class="check"><input type="checkbox" class="switch" id="s-passive"><span>Passive capture on every tab<span class="desc">Logs every JS response and fetches it again with your cookies. No debugger bar.</span></span></label>
+    <label class="check"><input type="checkbox" class="switch" id="s-recordAll"><span>Record every tab<span class="desc">Attaches the debugger to all tabs. Most complete capture.</span></span></label>
+    <label class="check"><input type="checkbox" class="switch" id="s-popups"><span>Also record tabs and popups opened from a recorded tab<span class="desc">Covers OAuth/SSO login flows.</span></span></label>
+    <div class="scope">
+      <label for="s-scope">Scope<span class="desc">Only capture these sites and their subdomains. Leave empty to capture every site.</span></label>
+      <input type="text" id="s-scope" placeholder="example.com, target.io" spellcheck="false">
+    </div>
   </section>
 
-  <div><span id="dot" class="dot"></span><span id="site" class="site muted">…</span></div>
-
-  <div class="stats">
-    <div class="stat"><b id="n-scripts">0</b><span>scripts</span></div>
-    <div class="stat"><b id="n-bytes">0</b><span>size</span></div>
-    <div class="stat"><b id="n-refs">0</b><span>lazy refs</span></div>
+  <div class="lens glass">
+    <div class="where"><span id="dot" class="dot"></span><span id="site" class="site muted">…</span><span class="live">Recording</span></div>
+    <div class="stats">
+      <div class="stat"><b id="n-scripts">0</b><span>scripts</span></div>
+      <div class="stat"><b id="n-bytes">0</b><span>size</span></div>
+      <div class="stat"><b id="n-refs">0</b><span>lazy refs</span></div>
+    </div>
   </div>
 
-  <div class="actions tips-start">
-    <span class="tw"><button id="record" class="icon rec" data-tip="Start recording this tab" aria-label="Start recording this tab"><svg class="ico i-play"><use href="#i-play"/></svg><svg class="ico i-pause"><use href="#i-pause"/></svg></button></span>
-    <span class="tw"><button id="zip" class="icon primary" data-tip="Download ZIP (this site)" aria-label="Download ZIP (this site)"><svg class="ico"><use href="#i-download"/></svg></button></span>
+  <div class="actions">
+    <button id="record" class="rec" aria-label="Start recording this tab"><svg class="ico i-play"><use href="#i-play"/></svg><svg class="ico i-pause"><use href="#i-pause"/></svg><span id="record-label">Record this tab</span></button>
+    <button id="zip" class="primary"><svg class="ico"><use href="#i-download"/></svg>Download ZIP</button>
   </div>
-  <label class="check small" style="margin-bottom:4px"><input type="checkbox" id="reload" checked> Reload the page when recording starts</label>
+  <label class="check reload"><input type="checkbox" class="switch" id="reload" checked> Reload the page when recording starts</label>
   <div class="hint">Record uses Chrome's debugger to save the exact bytes of every script, including POST and authenticated responses, plus inline and eval'd code. Chrome shows a "debugging this browser" bar while it runs.</div>
 
   <div id="msg" class="msg"></div>

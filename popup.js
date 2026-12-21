@@ -6,12 +6,6 @@ const send = (msg) => chrome.runtime.sendMessage({ target: 'bg', ...msg });
 let tab = null;
 let st = null;
 
-/** Icon buttons keep their label in a tooltip (data-tip) and in aria-label. */
-function setTip(el, text) {
-  el.dataset.tip = text;
-  el.setAttribute('aria-label', text);
-}
-
 function setMsg(text, cls = '') {
   $('msg').textContent = text;
   $('msg').className = 'msg ' + cls;
@@ -26,7 +20,8 @@ function render() {
   $('n-bytes').textContent = formatBytes(st.counts.bytes);
   $('n-refs').textContent = st.counts.referenced;
 
-  setTip($('record'), rec ? 'Pause recording' : 'Start recording this tab');
+  $('record-label').textContent = rec ? 'Pause recording' : 'Record this tab';
+  $('record').setAttribute('aria-label', rec ? 'Pause recording' : 'Start recording this tab');
   $('record').classList.toggle('on', rec);
   $('record').disabled = !st.attachable && !rec; // a recording tab can always be paused
   $('reload').disabled = rec;
