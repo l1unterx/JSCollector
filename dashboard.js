@@ -40,7 +40,6 @@ let epCacheSite = null;
 // Repeater: edit one endpoint's request and send it again. Drafts and
 // responses stay in memory for as long as the page is open; nothing a repeat
 // sends or receives is written to the database.
-let pTab = 'details'; // which preview tab an endpoint opens on
 let repRow = null; // endpoint the repeater is editing
 let sending = false;
 const drafts = new Map(); // endpoint key -> edited request text
@@ -144,8 +143,6 @@ function mountDetail() {
     $('preview').classList.remove('open');
   };
   $('p-copy').onclick = () => navigator.clipboard.writeText($('p-code').dataset.full || $('p-code').textContent);
-  $('t-details').onclick = () => setPreviewTab('details');
-  $('t-repeater').onclick = () => setPreviewTab('repeater');
   $('rp-send').onclick = sendRepeat;
   $('rp-reset').onclick = resetRequest;
   $('rp-copy').onclick = () => navigator.clipboard.writeText($('rp-res').dataset.full || $('rp-res').textContent);
@@ -602,57 +599,15 @@ function renderEndpoints() {
   $('ep-rows').appendChild(frag);
 }
 
-/** Everything known about one endpoint, as text for the preview pane (and its Copy button). */
-function endpointDetails(r) {
-  const L = [`${r.method || '(method unknown)'} ${r.origin}${r.path}`, ''];
-  const t = r.traffic;
-  if (t) {
-    const statuses = (t.statuses || []).join(', ') || 'no response';
-    L.push(
-      `Seen in traffic: ${t.hits.toLocaleString()} request${t.hits === 1 ? '' : 's'}, last ${ago(t.lastSeen)} · status ${statuses} · ${(t.via || []).join(', ')}` +
-        (t.bodyTypes?.length ? ` · ${t.bodyTypes.join(', ')} body` : '')
-    );
-    if (t.pageUrl) L.push(`Page: ${t.pageUrl}`);
-  } else L.push('Not seen in traffic yet: found in JavaScript only.');
-  if (r.jsCount) L.push(`Found in JavaScript: ${r.jsCount} place${r.jsCount === 1 ? '' : 's'} in ${new Set(r.js.map((j) => j.file)).size} script(s)`);
-  for (const [where, title] of GROUPS) {
-    const ps = paramsOf(r, where);
-    if (!ps.length) continue;
-    L.push('', title);
-    const w = Math.min(32, Math.max(...ps.map((p) => p.name.length)));
-    for (const p of ps) {
-      const ex = p.ex.length ? p.ex.join('  |  ') : p.from.has('traffic') ? '' : '(found in JS)';
-      L.push(`  ${p.name.padEnd(w)}  ${ex}`.trimEnd());
-    }
-  }
-  if (t?.sample?.url) {
-    L.push('', 'Last request', `  ${t.sample.url}`);
-    if (t.sample.body) L.push(`  ${t.sample.body}`);
-  }
-  if (r.js.length) {
-    L.push('', 'Found in JavaScript');
-    for (const j of r.js.slice(0, 25)) L.push(`  ${j.file}  (${j.via})`, `    … ${j.snippet} …`);
-    if (r.js.length > 25) L.push(`  … and ${r.js.length - 25} more`);
-  }
-  L.push('', 'Not stored, shown as ‹redacted›: values of parameters named like passwords, tokens, keys, sessions or CSRF, JWT and bearer values, and token or hash segments in paths.');
-  return L.join('\n');
-}
-
 function showEndpoint(r, tr) {
   document.querySelectorAll('#ep-rows tr.sel').forEach((el) => el.classList.remove('sel'));
   tr.classList.add('sel');
   if (repRow && repRow.key !== r.key) saveDraft();
   epSel = r.key;
-  const text = endpointDetails(r);
   $('preview').classList.add('open');
   $('p-title').textContent = `${r.method || '?'} ${r.origin}${r.path}`;
-  const code = $('p-code');
-  code.dataset.full = text;
-  code.textContent = text;
-  code.scrollTop = 0;
-  $('p-tabs').hidden = false;
   mountRepeater(r);
-  setPreviewTab(pTab);
+  showRepeater();
 }
 
 /* --------------------------------------------------------------- repeater */
@@ -661,7 +616,6 @@ function showEndpoint(r, tr) {
 function hideRepeater() {
   saveDraft();
   repRow = null;
-  $('p-tabs').hidden = true;
   $('rep').classList.remove('on');
   $('preview').classList.remove('wide');
   $('p-code').hidden = false;
@@ -671,16 +625,13 @@ function hideRepeater() {
 /** The Copy button sits in a .tw tooltip wrapper: hide the wrapper, not just the button. */
 const copyWrap = () => $('p-copy').closest('.tw') || $('p-copy');
 
-function setPreviewTab(tab) {
-  pTab = tab === 'repeater' ? 'repeater' : 'details';
-  const on = pTab === 'repeater' && !!repRow;
-  $('t-details').classList.toggle('on', !on);
-  $('t-repeater').classList.toggle('on', on);
-  $('p-code').hidden = on;
-  copyWrap().hidden = on;
-  $('rep').classList.toggle('on', on);
-  $('preview').classList.toggle('wide', on);
-  if (on) $('rp-req').focus();
+/** An endpoint opens straight into the repeater; there is no separate details pane. */
+function showRepeater() {
+  $('p-code').hidden = true;
+  copyWrap().hidden = true; // "Copy source" belonged to the old details text
+  $('rep').classList.add('on');
+  $('preview').classList.add('wide');
+  if (repRow && repRow.method !== 'WS') $('rp-req').focus();
 }
 
 function saveDraft() {
@@ -724,7 +675,10 @@ function checkRequest() {
     note.className = 'err';
   } else {
     note.className = '';
-    note.textContent = p.dropped.length ? `Set by the browser, not here: ${[...new Set(p.dropped)].join(', ')}` : '';
+    const bits = [];
+    if (p.inject.length) bits.push(`Sent verbatim: ${[...new Set(p.inject.map(([n]) => n))].join(', ')}`);
+    if (p.dropped.length) bits.push(`Set by the browser, not here: ${[...new Set(p.dropped)].join(', ')}`);
+    note.textContent = bits.join('  ·  ');
   }
   note.title = note.textContent;
   $('rp-send').disabled = sending || !!p.error;
@@ -740,7 +694,7 @@ function clearResponse(why) {
   pre.textContent =
     why === 'WebSocket'
       ? 'This endpoint was seen as a WebSocket. Its handshake upgrades the connection, so it cannot be replayed from here.'
-      : 'Send (or \u2318/Ctrl + Enter) replays this request.\n\nThe browser attaches the cookies it already holds for this site, so it goes out as the session you are signed in with. Cookie, Host, Origin and Referer are the browser\u2019s to set, so they are not editable above.\n\nAnything shown as \u2039redacted\u203a was never stored: fill those in yourself.';
+      : 'Send (or \u2318/Ctrl + Enter) replays this request.\n\nWith no Cookie line, the browser attaches the cookies it already holds for this site, so it goes out as the session you are signed in with. Type your own Cookie line to replay as a different token \u2014 only the value you type is sent, scoped to this one request. Host, Origin and Referer stay the browser\u2019s to set.\n\nAnything shown as \u2039redacted\u203a was never stored: fill those in yourself.';
 }
 
 function showResponse(res, sent) {
@@ -789,7 +743,7 @@ async function sendRepeat() {
   const key = repRow.key;
   const sent = `${p.method} ${p.url}`;
   try {
-    const res = (await send({ type: 'repeat', method: p.method, url: p.url, headers: p.headers, body: p.body, follow: $('rp-follow').checked })) || {
+    const res = (await send({ type: 'repeat', method: p.method, url: p.url, headers: p.headers, body: p.body, inject: p.inject, follow: $('rp-follow').checked })) || {
       ok: false,
       error: 'The extension did not answer. Open chrome://extensions and reload it.',
     };

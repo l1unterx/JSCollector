@@ -641,8 +641,24 @@ function decodeBody(buf, contentType) {
   return { body: out, truncated: cut < bytes.length, binary: false };
 }
 
+// fetch() refuses to set a Cookie header. When the user types one into the
+// Repeater, carry exactly that value on this one request with a session rule
+// scoped to the target URL, then drop the rule. The value is only what the user
+// typed; nothing is read from the cookie jar.
+const INJECT_RULE_ID = 1;
+async function setInjectRule(url, inject) {
+  const requestHeaders = inject
+    .filter(([name]) => name)
+    .map(([name, value]) => (value === '' ? { header: name, operation: 'remove' } : { header: name, operation: 'set', value }));
+  await chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: [INJECT_RULE_ID],
+    addRules: [{ id: INJECT_RULE_ID, priority: 1, action: { type: 'modifyHeaders', requestHeaders }, condition: { urlFilter: url, tabIds: [-1] } }],
+  });
+}
+const clearInjectRule = () => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [INJECT_RULE_ID] }).catch(() => {});
+
 async function repeat(msg) {
-  const { method = 'GET', url, headers = [], body = '', follow = true } = msg;
+  const { method = 'GET', url, headers = [], body = '', follow = true, inject = [] } = msg;
   if (!isHttpUrl(url)) return { ok: false, error: 'Only http:// and https:// can be sent.' };
   const init = {
     method,
@@ -656,11 +672,13 @@ async function repeat(msg) {
     return { ok: false, error: `Chrome rejected a header: ${e.message}` };
   }
   if (body && method !== 'GET' && method !== 'HEAD') init.body = body;
+  const injecting = Array.isArray(inject) && inject.length > 0;
   const ctrl = new AbortController();
   init.signal = ctrl.signal;
   const timer = setTimeout(() => ctrl.abort(), REPEAT_TIMEOUT);
   const t0 = performance.now();
   try {
+    if (injecting) await setInjectRule(url, inject);
     const res = await fetch(url, init);
     const buf = await res.arrayBuffer();
     const ms = Math.round(performance.now() - t0);
@@ -686,6 +704,7 @@ async function repeat(msg) {
     return { ok: false, ms, error: e.message || String(e) };
   } finally {
     clearTimeout(timer);
+    if (injecting) await clearInjectRule();
   }
 }
 
