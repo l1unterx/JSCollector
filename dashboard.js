@@ -97,8 +97,7 @@ async function loadSites() {
     };
     stat(`${s.bodies} ${s.bodies === 1 ? 'script' : 'scripts'}`);
     stat(formatBytes(s.bytes));
-    if (s.referenced) stat(`${s.referenced} lazy`, 'lazy');
-    if (s.failed) stat(`${s.failed} failed`, 'bad');
+    if (s.referenced) stat(`${s.referenced} missing`, 'lazy'); // failures show on the site's Retry button
     el.onclick = () => selectSite(s.site);
     const tw = document.createElement('span');
     tw.className = 'tw';
@@ -157,7 +156,22 @@ function mountDetail() {
     saveDraft();
     $('preview').classList.remove('open');
   };
-  $('p-copy').onclick = () => navigator.clipboard.writeText($('p-code').dataset.full || $('p-code').textContent);
+  $('p-copy').onclick = () => {
+    if (!$('recon').hidden && recon) return copyText(recon.text, 'Copied the full report');
+    navigator.clipboard.writeText($('p-code').dataset.full || $('p-code').textContent);
+  };
+  $('rc-filter').oninput = renderReconList;
+  $('rc-copy').onclick = () => {
+    const shown = reconShown();
+    copyText(shown.map((r) => r.val ?? r.value).join('\n') + '\n', `Copied ${shown.length} ${shown.length === 1 ? 'value' : 'values'}`);
+  };
+  $('rc-cats').onkeydown = (e) => {
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    if (!step || !recon) return;
+    e.preventDefault();
+    const i = RECON_CATS.findIndex((c) => c.id === recon.cat);
+    selectReconCat(RECON_CATS[(i + step + RECON_CATS.length) % RECON_CATS.length].id, true);
+  };
   $('rp-send').onclick = sendRepeat;
   $('rp-reset').onclick = resetRequest;
   $('rp-copy').onclick = () => navigator.clipboard.writeText($('rp-res').dataset.full || $('rp-res').textContent);
@@ -188,7 +202,7 @@ async function selectSite(site) {
   epSel = null;
   epRows = [];
   epSig = '';
-  for (const id of ['v-endpoints-n', 'f-src-all', 'f-src-traffic', 'f-src-js']) $(id).textContent = '';
+  for (const id of ['v-endpoints-n', 'f-src-traffic', 'f-src-js']) $(id).textContent = '';
   await loadRows();
   document.querySelectorAll('aside .site').forEach((el) => el.classList.toggle('sel', el.querySelector('.name').textContent === site));
   if (view === 'endpoints') await loadEndpoints();
@@ -200,34 +214,24 @@ async function loadRows() {
   const body = rows.filter((r) => r.hasBody);
   const lazy = rows.filter((r) => !r.hasBody && !r.error).length;
   const failed = rows.filter((r) => !r.hasBody && r.error).length;
-  renderStats(body.length, body.reduce((n, r) => n + (r.size || 0), 0), lazy, failed);
+  const bytes = body.reduce((n, r) => n + (r.size || 0), 0);
   $('v-scripts-n').textContent = rows.length || '';
+  // Download ZIP says what it will save; the other two buttons show only when there is work for them.
   $('d-zip').disabled = !body.length;
-  $('d-fetch').disabled = !lazy || busy;
-  $('d-fetch-n').textContent = lazy || '';
-  setTip($('d-fetch'), lazy ? `Fetch ${lazy} lazy refs (JS URLs found in HTML or bundles but never loaded)` : 'Fetch lazy refs (none found yet)');
-  $('d-retry').disabled = !failed || busy;
-  $('d-retry-n').textContent = failed || '';
-  setTip($('d-retry'), failed ? `Retry ${failed} failed` : 'Retry failed (none)');
+  $('d-zip').dataset.tip = body.length ? `Save the ${body.length.toLocaleString()} downloaded ${body.length === 1 ? 'script' : 'scripts'} (${formatBytes(bytes)}) as a ZIP` : 'Nothing downloaded yet';
+  siteButton('d-fetch', lazy, `Fetch ${lazy.toLocaleString()} missing`, `${lazy.toLocaleString()} ${lazy === 1 ? 'script is' : 'scripts are'} referenced in the HTML or JS but never loaded. Download ${lazy === 1 ? 'it' : 'them'} now.`);
+  siteButton('d-retry', failed, `Retry ${failed.toLocaleString()} failed`, `Download the ${failed === 1 ? 'script' : `${failed.toLocaleString()} scripts`} that failed before again`);
   renderRows();
 }
 
-/** "52 scripts · 1.6 MB", plus lazy refs and failures only when there are some. */
-function renderStats(scripts, bytes, lazy, failed) {
-  const el = $('d-stats');
-  el.textContent = '';
-  const add = (value, label = '', cls = '') => {
-    const s = document.createElement('span');
-    if (cls) s.className = cls;
-    const b = document.createElement('b');
-    b.textContent = value;
-    s.append(b, label && ` ${label}`);
-    el.appendChild(s);
-  };
-  add(scripts.toLocaleString(), scripts === 1 ? 'script' : 'scripts');
-  add(formatBytes(bytes));
-  if (lazy) add(lazy.toLocaleString(), lazy === 1 ? 'lazy ref' : 'lazy refs', 'lazy');
-  if (failed) add(failed.toLocaleString(), 'failed', 'bad');
+/** A site action that only appears while it has something to act on. */
+function siteButton(id, n, label, tip) {
+  const b = $(id);
+  b.closest('.tw').hidden = !n;
+  if (!n) return;
+  $(`${id}-t`).textContent = label;
+  b.dataset.tip = tip;
+  b.disabled = busy;
 }
 
 /** The URL a row shows: the script URL, or for inline / eval code the page it ran on. */
@@ -332,7 +336,7 @@ async function renderRows() {
       ? `${total.toLocaleString()} matches in ${list.length} of ${scripts} scripts` + (list.length > MAX_ROWS ? ` (showing ${MAX_ROWS})` : '')
       : `No matches in ${scripts} scripts`;
   } else {
-    $('f-count').textContent = q ? `Type at least ${MIN_QUERY} characters` : list.length > MAX_ROWS ? `showing ${MAX_ROWS} of ${list.length}` : `${list.length} rows`;
+    $('f-count').textContent = q ? `Type at least ${MIN_QUERY} characters` : list.length > MAX_ROWS ? `Showing the first ${MAX_ROWS.toLocaleString()} of ${list.length.toLocaleString()}` : '';
   }
   $('rows').closest('table').classList.toggle('searching', searching);
 
@@ -368,7 +372,7 @@ async function preview(r, tr) {
   $('p-title').textContent = r.url || scriptPath(r);
   const code = $('p-code');
   if (!r.hasBody) {
-    code.textContent = r.error ? `No body: ${r.error}` : 'Referenced in HTML or JS but never loaded. Use "Fetch lazy refs" to download it.';
+    code.textContent = r.error ? `No body: ${r.error}` : 'Referenced in HTML or JS but never loaded. Use "Fetch missing" at the top to download it.';
     delete code.dataset.full;
     return;
   }
@@ -634,7 +638,6 @@ function renderEndpoints() {
   // Each source option counts what it would show with the other filters as they are.
   const seen = base.filter((r) => r.traffic).length;
   const has = epRows.length > 0;
-  $('f-src-all').textContent = has ? base.length.toLocaleString() : '';
   $('f-src-traffic').textContent = has ? seen.toLocaleString() : '';
   $('f-src-js').textContent = has ? (base.length - seen).toLocaleString() : '';
   const count = [];
@@ -686,6 +689,7 @@ function showEndpoint(r, tr) {
 function hideRepeater() {
   saveDraft();
   repRow = null;
+  hideRecon();
   $('rep').classList.remove('on');
   $('preview').classList.remove('wide');
   $('p-code').hidden = false;
@@ -697,6 +701,7 @@ const copyWrap = () => $('p-copy').closest('.tw') || $('p-copy');
 
 /** An endpoint opens straight into the repeater; there is no separate details pane. */
 function showRepeater() {
+  hideRecon();
   $('p-code').hidden = true;
   copyWrap().hidden = true; // "Copy source" belonged to the old details text
   $('rep').classList.add('on');
@@ -829,18 +834,18 @@ function showResponse(res, sent) {
   if (!res.ok) {
     stat.textContent = 'Failed';
     stat.className = 'serr';
-    meta.textContent = res.ms ? ` · ${res.ms} ms` : '';
+    meta.textContent = res.ms ? `${res.ms} ms` : '';
     L.plain('').plain(res.error || '', 'err');
     if (/Failed to fetch/i.test(res.error || '')) L.plain('').plain('The request never completed: the host did not answer, the name did not resolve, or the certificate was rejected.', 'note');
   } else if (res.kind === 'opaqueredirect') {
     stat.textContent = 'Redirect';
     stat.className = 's3';
-    meta.textContent = ` · ${res.ms} ms`;
+    meta.textContent = `${res.ms} ms`;
     L.plain('').plain('The server answered with a redirect. "Follow redirects" is off, and the browser hides the status and Location of a redirect it is told not to follow.', 'note');
   } else {
     stat.textContent = `${res.status} ${res.statusText || ''}`.trim();
     stat.className = `s${String(res.status)[0] || 'err'}`;
-    meta.textContent = ` · ${res.ms} ms · ${formatBytes(res.bytes)}`;
+    meta.textContent = `${res.ms} ms, ${formatBytes(res.bytes)}`;
     if (res.redirected) L.plain(`(redirected to ${res.finalUrl})`, 'note');
     L.plain('');
     for (const [k, v] of res.headers) L.header(k, v);
@@ -917,19 +922,185 @@ function downloadText(filename, text) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** Show plain text in the preview pane (reused for the recon report). */
-function showReport(title, text) {
-  hideRepeater(); // back to the code pane, not the repeater
+/* ---------------------------------------------------- information gathering */
+
+// What the scan found, as one table per finding type. The plain-text report is
+// kept for the Copy button in the preview bar.
+const TRAFFIC_SRC = '(endpoints seen in traffic)';
+const RECON_CATS = [
+  { id: 'secrets', many: 'API keys or tokens', group: 'Secrets', label: 'API keys and tokens', one: 'key', risky: true, cols: [['Type', '190px'], ['Value', '46%']] },
+  { id: 'passwords', many: 'passwords', group: 'Secrets', label: 'Passwords', one: 'password', risky: true, cols: [['Name', '150px'], ['Value', '40%']] },
+  { id: 'usernames', many: 'usernames', group: 'Secrets', label: 'Usernames', one: 'username', risky: true, cols: [['Name', '150px'], ['Value', '40%']] },
+  { id: 'otherSecrets', many: 'other hardcoded values', group: 'Secrets', label: 'Other hardcoded values', one: 'value', risky: true, cols: [['Name', '150px'], ['Value', '40%']] },
+  { id: 'hostsNew', many: 'external hosts', group: 'Hosts', label: 'External hosts', one: 'host', cols: [['Host', '40%']] },
+  { id: 'hostsOwn', many: 'hosts of this site', group: 'Hosts', label: "This site's hosts", one: 'host', cols: [['Host', '40%']] },
+  { id: 'ips', many: 'IP addresses', group: 'Addresses', label: 'IP addresses', one: 'IP address', cols: [['Address', '40%']] },
+  { id: 'emails', many: 'emails', group: 'Addresses', label: 'Emails', one: 'email', cols: [['Email', '40%']] },
+];
+let recon = null; // { found, text, cat }
+
+async function copyText(text, done) {
+  try {
+    await navigator.clipboard.writeText(text);
+    status(done, 'ok');
+  } catch (e) {
+    status(`Copy failed: ${e.message}`, 'err');
+  }
+}
+
+function hideRecon() {
+  if (!$('recon') || $('recon').hidden) return;
+  $('recon').hidden = true;
+  setTip($('p-copy'), 'Copy source');
+}
+
+/** Open the findings in the preview pane, on the first type that found something. */
+function showRecon(found) {
+  hideRepeater(); // back to a plain pane, not the repeater
   document.querySelectorAll('#ep-rows tr.sel').forEach((el) => el.classList.remove('sel'));
   epSel = null;
+  const keep = recon && found[recon.cat]?.length ? recon.cat : null; // a re-run stays on the same list
+  recon = { found, text: reconReport(found), cat: keep || (RECON_CATS.find((c) => found[c.id].length) || RECON_CATS[0]).id };
   $('preview').classList.add('open', 'wide');
-  $('p-title').textContent = title;
-  const code = $('p-code');
-  code.hidden = false;
-  code.dataset.full = text;
-  code.textContent = text;
-  code.scrollTop = 0;
+  $('p-title').textContent = `Information gathering: ${current}`;
+  $('p-code').hidden = true;
+  $('recon').hidden = false;
   copyWrap().hidden = false;
+  setTip($('p-copy'), 'Copy the full report as text');
+  renderReconCats();
+  $('rc-filter').value = '';
+  renderReconList();
+}
+
+function renderReconCats() {
+  const box = $('rc-cats');
+  box.textContent = '';
+  let group = '';
+  for (const c of RECON_CATS) {
+    if (c.group !== group) {
+      group = c.group;
+      const g = document.createElement('div');
+      g.className = 'grp';
+      g.textContent = group;
+      box.appendChild(g);
+    }
+    const n = recon.found[c.id].length;
+    const b = document.createElement('button');
+    b.className = 'cat';
+    b.id = `rc-${c.id}`;
+    b.setAttribute('role', 'tab');
+    b.innerHTML = '<span class="lb"></span><span class="badge"></span>';
+    b.firstChild.textContent = c.label;
+    b.lastChild.textContent = n.toLocaleString();
+    b.lastChild.className = `badge${!n ? ' none' : c.risky ? ' warn' : ''}`;
+    b.onclick = () => selectReconCat(c.id);
+    box.appendChild(b);
+  }
+  const { files, bytes } = recon.found.scanned;
+  const about = document.createElement('div');
+  about.className = 'about';
+  about.innerHTML = 'Scanned <b></b> (<b></b>) on this computer, nothing sent. These are pattern matches: check each one by hand.';
+  about.children[0].textContent = `${files} source${files === 1 ? '' : 's'}`;
+  about.children[1].textContent = formatBytes(bytes);
+  box.appendChild(about);
+  markReconCat();
+}
+
+function markReconCat() {
+  for (const c of RECON_CATS) {
+    const b = $(`rc-${c.id}`);
+    const on = c.id === recon.cat;
+    b.setAttribute('aria-selected', String(on));
+    b.tabIndex = on ? 0 : -1;
+  }
+}
+
+function selectReconCat(id, focus = false) {
+  recon.cat = id;
+  markReconCat();
+  if (focus) $(`rc-${id}`).focus();
+  $('rc-filter').value = '';
+  renderReconList();
+}
+
+/** Rows of the chosen type that match the filter box. */
+function reconShown() {
+  if (!recon) return [];
+  const all = recon.found[recon.cat];
+  const q = $('rc-filter').value.trim().toLowerCase();
+  if (!q) return all;
+  return all.filter((r) => [r.type, r.name, r.val ?? r.value, r.file].some((v) => v && v.toLowerCase().includes(q)));
+}
+
+function renderReconList() {
+  if (!recon) return;
+  const c = RECON_CATS.find((x) => x.id === recon.cat);
+  const all = recon.found[c.id];
+  const shown = reconShown();
+  const filtering = $('rc-filter').value.trim() !== '';
+
+  const title = $('rc-title');
+  title.textContent = c.label;
+  const n = document.createElement('span');
+  n.className = 'n';
+  n.textContent = filtering ? `${shown.length} of ${all.length}` : all.length.toLocaleString();
+  title.appendChild(n);
+  $('rc-filter').disabled = !all.length;
+  $('rc-copy').disabled = !shown.length;
+
+  // columns: the type's own ones, then where it was found, then a copy button
+  const cols = [...c.cols, ['Found in', ''], ['', '40px']];
+  $('rc-cols').innerHTML = cols.map(([, w]) => (w ? `<col style="width:${w}">` : '<col>')).join('');
+  $('rc-head').innerHTML = cols.map(() => '<th></th>').join('');
+  cols.forEach(([label], i) => ($('rc-head').children[i].textContent = label));
+
+  const body = $('rc-rows');
+  body.textContent = '';
+  if (!shown.length) {
+    const tr = body.insertRow();
+    const td = tr.insertCell();
+    td.className = 'empty';
+    td.colSpan = cols.length;
+    const files = recon.found.scanned.files;
+    td.textContent = filtering
+      ? `No ${c.many} match "${$('rc-filter').value.trim()}".`
+      : `No ${c.many} in the ${files} source${files === 1 ? '' : 's'} scanned. Fetch the missing scripts at the top, then run Information gathering again.`;
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const r of shown) {
+    const tr = document.createElement('tr');
+    const cell = (cls, text) => {
+      const td = document.createElement('td');
+      td.className = cls;
+      if (text !== undefined) td.textContent = text;
+      tr.appendChild(td);
+      return td;
+    };
+    if (c.id === 'secrets') cell('k', r.type).title = r.type;
+    else if (r.name !== undefined) cell('k', r.name).title = r.name;
+    cell('v', r.val ?? r.value);
+
+    const where = cell('path');
+    where.title = r.file;
+    if (r.file === TRAFFIC_SRC) where.appendChild(urlCell({ url: 'Endpoints seen in traffic', link: false }));
+    else where.appendChild(urlCell({ url: r.file, link: isHttpUrl(r.file) }));
+
+    const act = cell('act');
+    const tw = document.createElement('span');
+    tw.className = 'tw';
+    const btn = document.createElement('button');
+    btn.className = 'icon';
+    btn.innerHTML = '<svg class="ico"><use href="#i-copy"/></svg>';
+    setTip(btn, `Copy this ${c.one}`);
+    btn.onclick = () => copyText(r.val ?? r.value, `Copied the ${c.one}`);
+    tw.appendChild(btn);
+    act.appendChild(tw);
+    frag.appendChild(tr);
+  }
+  body.appendChild(frag);
+  body.parentElement.parentElement.scrollTop = 0;
 }
 
 /** Scan the downloaded JS (and seen endpoints) for recon artifacts. */
@@ -938,11 +1109,20 @@ async function infoGather() {
   status('Gathering information…');
   await ensureBodies();
   const sources = rows.filter((r) => r.hasBody && bodyCache.get(r.id)).map((r) => ({ file: scriptLabel(r), body: bodyCache.get(r.id) }));
-  if (epRows.length) sources.push({ file: '(endpoints seen in traffic)', body: epRows.map((r) => `${r.origin}${r.path}`).join('\n') });
+  if (epRows.length) sources.push({ file: TRAFFIC_SRC, body: epRows.map((r) => `${r.origin}${r.path}`).join('\n') });
   const found = gather(sources, current);
-  showReport(`Information gathering — ${current}`, reconReport(found));
-  const n = found.hostsNew.length + found.ips.length + found.emails.length + found.secrets.length + found.passwords.length + found.usernames.length + found.otherSecrets.length;
-  status(n ? `${n} findings · ${found.hostsNew.length} new hosts, ${found.secrets.length} keys, ${found.passwords.length + found.usernames.length} creds — Copy to save` : 'No recon artifacts found', n ? 'ok' : '');
+  showRecon(found);
+  const creds = found.passwords.length + found.usernames.length + found.otherSecrets.length;
+  const parts = [
+    [found.secrets.length, 'key'],
+    [creds, 'hardcoded value'],
+    [found.hostsNew.length, 'external host'],
+    [found.ips.length, 'IP address', 'IP addresses'],
+    [found.emails.length, 'email'],
+  ]
+    .filter(([k]) => k)
+    .map(([k, one, many = `${one}s`]) => `${k} ${k === 1 ? one : many}`);
+  status(parts.length ? `Found ${parts.join(', ')}` : 'Nothing found in the captured scripts', parts.length ? 'ok' : '');
 }
 
 /** Download every distinct parameter name across the shown endpoints. */
@@ -1021,6 +1201,23 @@ $('clear-all').onclick = async () => {
 };
 
 /* ------------------------------------------------------------------- boot */
+
+// The sites list folds to a thin strip, so the table gets the full width.
+// The choice is kept for the next visit.
+const SIDEBAR_KEY = 'sidebar';
+const sidebarOpen = () => !document.querySelector('main').classList.contains('side-closed');
+function setSidebar(open, save = true) {
+  document.querySelector('main').classList.toggle('side-closed', !open);
+  $('side-toggle').setAttribute('aria-expanded', String(open));
+  setTip($('side-toggle'), open ? 'Hide the sites list' : 'Show the sites list');
+  if (save) localStorage.setItem(SIDEBAR_KEY, open ? 'open' : 'closed');
+}
+setSidebar(localStorage.getItem(SIDEBAR_KEY) !== 'closed', false);
+$('side-toggle').onclick = () => setSidebar(!sidebarOpen());
+// While folded, the whole strip is the target, not just the small button.
+document.querySelector('aside').onclick = (e) => {
+  if (!sidebarOpen() && !e.target.closest('#side-toggle')) setSidebar(true);
+};
 
 // "/" jumps to the search box, as in DevTools and most code hosts.
 document.addEventListener('keydown', (e) => {
