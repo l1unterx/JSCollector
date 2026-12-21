@@ -39,7 +39,7 @@ The popup's two main buttons say what they do. The rest are icons: hover one, or
 
    Some values are never stored and show as `‹redacted›`: parameters named like passwords, tokens, keys, sessions or CSRF; JWT and bearer values; and token or hash segments in paths.
 
-8. To send one of those requests again, click a row — it opens straight into the **Repeater**. It holds the request as raw HTTP, built from what was seen: the method, the path with IDs filled in, the headers and a body skeleton from the parameter names. Edit anything and press **Send**, or ⌘/Ctrl + Enter. The response, with its status, headers, timing and body, appears beside it; each pane scrolls on its own.
+8. To send one of those requests again, click a row — it opens straight into the **Repeater**. It holds the request as raw HTTP, built from what was seen: the method, the path with IDs filled in, the headers and a body skeleton from the parameter names. Edit anything and press **Send**, or ⌘/Ctrl + Enter. The response, with its status, headers, timing and body, appears beside it; each pane scrolls on its own. Both sides are colour-coded as you type: method, header names, query and cookie pairs, JSON, form and HTML bodies. A line that is not a valid header gets a red wavy underline, and every ‹redacted› value is marked in red so you can see what to fill in.
 
    With no `Cookie` line, the request is sent with `credentials: 'include'`, so **Chrome attaches the cookies it already holds for that site** and the request goes out as the session you are signed in with. To replay as a *different* identity — an admin token, another user's JWT — type a `Cookie:` line yourself: the extension puts exactly that value on this one request (via a `declarativeNetRequest` session rule scoped to the target URL, removed right after) and sends it. Only the value you type is used; the extension never reads your cookie jar. `Host`, `Origin` and `Referer` stay the browser's to set. Any other auth header seen for the endpoint (`Authorization`, `X-CSRF-Token`, `X-Api-Key`, …) is listed as an editable line with its value blank — token values are never stored, so paste your own. `Content-Type`, `X-` and the rest are yours to edit too.
 
@@ -91,6 +91,7 @@ JSCollector/<site>/
 - `lib/extract.js`: port of js.py's `htmlParser`/`extractUrls`, with patterns that are safe on large bundles.
 - `lib/endpoints.js`: endpoint discovery: turns live requests into endpoint records and scans scripts for API calls.
 - `lib/raw.js`: the Repeater's raw HTTP text: builds a request from an endpoint and parses an edited one back.
+- `lib/hl.js`: the Repeater's colours: turns request and response text into tokens, which the dashboard draws as text nodes and spans (never HTML).
 - `lib/recon.js`: Information gathering: scans captured text for hosts, IPs, emails, keys/secrets and credentials, and builds the report.
 - `lib/paths.js`, `lib/zip.js`, `lib/export.js`, `lib/db.js`, `lib/store.js`: storage, file naming and the ZIP writer.
 - `lib/dialog.js`: the confirmation dialog for **Clear everything** (instead of the browser's `confirm()`).

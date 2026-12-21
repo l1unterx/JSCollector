@@ -2,6 +2,7 @@ import * as db from './lib/db.js';
 import { confirmDialog } from './lib/dialog.js';
 import { combineEndpoints, extractEndpoints, isSameSite } from './lib/endpoints.js';
 import { gather, reconReport, paramNames } from './lib/recon.js';
+import { Lines, requestTokens } from './lib/hl.js';
 import { buildRequest, originOf, parseRequest } from './lib/raw.js';
 import { scriptPath } from './lib/paths.js';
 import { fetchAndStore } from './lib/store.js';
@@ -161,9 +162,11 @@ function mountDetail() {
   $('rp-reset').onclick = resetRequest;
   $('rp-copy').onclick = () => navigator.clipboard.writeText($('rp-res').dataset.full || $('rp-res').textContent);
   $('rp-req').oninput = () => {
+    paintRequest();
     saveDraft();
     checkRequest();
   };
+  $('rp-req').onscroll = syncRequestLayer;
   $('rp-req').onkeydown = (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
@@ -712,6 +715,8 @@ function mountRepeater(r) {
   $('rp-req').value = draft === undefined ? buildRequest(r, current) : draft;
   $('rp-req').disabled = ws;
   $('rp-req').scrollTop = 0;
+  $('rp-req').scrollLeft = 0;
+  paintRequest();
   const prev = results.get(r.key);
   if (prev) showResponse(prev.result, prev.sent);
   else clearResponse(ws ? 'WebSocket' : '');
@@ -722,8 +727,45 @@ function resetRequest() {
   if (!repRow) return;
   drafts.delete(repRow.key);
   $('rp-req').value = buildRequest(repRow, current);
+  paintRequest();
   checkRequest();
   $('rp-req').focus();
+}
+
+/** Fill an element with coloured tokens from lib/hl.js, as text nodes and spans. */
+function paint(el, tokens) {
+  const frag = document.createDocumentFragment();
+  for (const [cls, text] of tokens) {
+    if (!cls) {
+      frag.append(text);
+      continue;
+    }
+    const s = document.createElement('span');
+    s.className = `h-${cls}`;
+    s.textContent = text;
+    frag.append(s);
+  }
+  el.replaceChildren(frag);
+}
+
+/** Past this size the editor drops its colour layer, so typing stays instant. */
+const EDITOR_HL_MAX = 100000;
+
+/** Recolour the layer under the request editor from what is typed in it. */
+function paintRequest() {
+  const ta = $('rp-req');
+  const layer = $('rp-hl').firstElementChild;
+  const plain = ta.value.length > EDITOR_HL_MAX;
+  ta.parentElement.classList.toggle('plain', plain);
+  if (plain) layer.replaceChildren();
+  else paint(layer, requestTokens(ta.value));
+  syncRequestLayer();
+}
+
+/** The colour layer does not scroll itself: it follows the textarea. */
+function syncRequestLayer() {
+  const ta = $('rp-req');
+  $('rp-hl').firstElementChild.style.transform = `translate(${-ta.scrollLeft}px, ${-ta.scrollTop}px)`;
 }
 
 /** Parse what is in the editor, report what is wrong or browser-controlled. */
@@ -758,6 +800,7 @@ function clearResponse(why) {
   $('rp-meta').textContent = '';
   const pre = $('rp-res');
   pre.dataset.full = '';
+  pre.classList.add('idle');
   pre.textContent =
     why === 'WebSocket'
       ? 'This endpoint was seen as a WebSocket. Its handshake upgrades the connection, so it cannot be replayed from here.'
@@ -782,33 +825,36 @@ function showResponse(res, sent) {
   const stat = $('rp-stat');
   const meta = $('rp-meta');
   const pre = $('rp-res');
-  const L = [];
+  const L = new Lines().request(sent);
   if (!res.ok) {
     stat.textContent = 'Failed';
     stat.className = 'serr';
     meta.textContent = res.ms ? ` · ${res.ms} ms` : '';
-    L.push(sent, '', res.error);
-    if (/Failed to fetch/i.test(res.error || '')) L.push('', 'The request never completed: the host did not answer, the name did not resolve, or the certificate was rejected.');
+    L.plain('').plain(res.error || '', 'err');
+    if (/Failed to fetch/i.test(res.error || '')) L.plain('').plain('The request never completed: the host did not answer, the name did not resolve, or the certificate was rejected.', 'note');
   } else if (res.kind === 'opaqueredirect') {
     stat.textContent = 'Redirect';
     stat.className = 's3';
     meta.textContent = ` · ${res.ms} ms`;
-    L.push(sent, '', 'The server answered with a redirect. "Follow redirects" is off, and Chrome hides the status and Location of a redirect it is told not to follow.');
+    L.plain('').plain('The server answered with a redirect. "Follow redirects" is off, and Chrome hides the status and Location of a redirect it is told not to follow.', 'note');
   } else {
     stat.textContent = `${res.status} ${res.statusText || ''}`.trim();
     stat.className = `s${String(res.status)[0] || 'err'}`;
     meta.textContent = ` · ${res.ms} ms · ${formatBytes(res.bytes)}`;
-    L.push(sent);
-    if (res.redirected) L.push(`(redirected to ${res.finalUrl})`);
-    L.push('');
-    for (const [k, v] of res.headers) L.push(`${k}: ${v}`);
-    L.push('', prettyBody(res));
-    if (res.truncated) L.push('', `… shown up to 512 KB of ${formatBytes(res.bytes)}.`);
-    L.push('', 'Chrome does not pass Set-Cookie to an extension, so it is not listed above.');
+    if (res.redirected) L.plain(`(redirected to ${res.finalUrl})`, 'note');
+    L.plain('');
+    for (const [k, v] of res.headers) L.header(k, v);
+    L.plain('');
+    const ct = (res.headers.find(([k]) => k.toLowerCase() === 'content-type') || [])[1] || '';
+    if (!res.body) L.plain('(empty body)', 'note');
+    else if (res.binary) L.plain(res.body, 'note');
+    else L.body(prettyBody(res), ct);
+    if (res.truncated) L.plain('').plain(`… shown up to 512 KB of ${formatBytes(res.bytes)}.`, 'note');
+    L.plain('').plain('Chrome does not pass Set-Cookie to an extension, so it is not listed above.', 'note');
   }
-  const text = L.join('\n');
-  pre.dataset.full = text;
-  pre.textContent = text;
+  pre.dataset.full = L.text;
+  pre.classList.remove('idle');
+  paint(pre, L.out);
   pre.scrollTop = 0;
 }
 
