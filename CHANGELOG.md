@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.1.0 (2026-12-21)
 
 - A plainer interface: the popup and the dashboard drop the glass panels, glows and gradients for flat panes, the way browser DevTools and proxy tools look. While a tab is recording, the popup's site row turns red.
 - A quieter site header in the dashboard: the site name, the Scripts and Endpoints tabs and the site's buttons share one bar, and each number shows once. The tabs count the rows; Fetch 8 missing and Retry 1 failed say how many they act on, and they show only when there is something to fetch or retry. Download ZIP tells you on hover how many scripts it saves and their size.

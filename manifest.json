@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "JSCollector",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Capture and download every JavaScript file a site loads: post-login, lazy-loaded, inline, eval'd and POST responses.",
   "minimum_chrome_version": "125",
   "icons": {
