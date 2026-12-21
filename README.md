@@ -1,6 +1,6 @@
-# JSCollector (Chrome extension)
+# JSCollector
 
-Captures **every JavaScript file your Chrome actually runs** on a site and downloads it, including:
+A browser extension for **Chrome** and **Firefox**. It captures **every JavaScript file your browser actually runs** on a site and downloads it, including:
 
 - scripts loaded **after login**
 - **lazy-loaded** chunks (`import()`, injected `<script>`, route-split bundles)
@@ -12,10 +12,31 @@ It also does what `../js.py` does: it scans page HTML (comments included) and ev
 
 ## Install
 
-1. Open `chrome://extensions`.
-2. Turn on **Developer mode** (top right).
-3. Click **Load unpacked** and pick this `JSCollector` folder.
-4. Pin the extension (puzzle icon → pin).
+Get the files from the [latest release](https://github.com/l1unterx/JSCollector/releases/latest).
+
+### Chrome (also Edge, Brave and other Chromium browsers), version 125 or later
+
+1. Download **[JSCollector-chrome.zip](https://github.com/l1unterx/JSCollector/releases/latest/download/JSCollector-chrome.zip)** and unzip it. Keep the folder where it is: the browser runs the extension from it.
+2. Open `chrome://extensions` (in Edge `edge://extensions`, in Brave `brave://extensions`).
+3. Turn on **Developer mode** (top right).
+4. Click **Load unpacked** and choose the unzipped folder.
+5. Pin the extension (puzzle icon → pin).
+
+To update, replace the folder's contents with the new version and click the reload arrow on the extension's card. Captures are kept as long as the folder stays in the same place.
+
+### Firefox, version 128 or later
+
+Download **[JSCollector-firefox.xpi](https://github.com/l1unterx/JSCollector/releases/latest/download/JSCollector-firefox.xpi)**, then:
+
+- **If the release says the add-on is signed:** open the file in Firefox and click **Add**. It stays installed.
+- **Otherwise** (Firefox says it "could not be verified"): open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and choose the `.xpi`. Firefox removes a temporary add-on when it quits, so load it again after a restart, and download the ZIPs you want to keep first.
+- **Firefox Developer Edition, Nightly or ESR** can keep an unsigned add-on: set `xpinstall.signatures.required` to `false` in `about:config`, then open the `.xpi`.
+
+If the popup shows **Allow access to all websites**, click it. Firefox lets you switch that access off (`about:addons` → JSCollector → Permissions), and nothing is captured without it.
+
+### From source
+
+Load this folder itself with **Load unpacked** in Chrome. To build both packages, run `node scripts/build.mjs` (Node 18+ and `zip`); they land in `dist/`.
 
 ## Use
 
@@ -41,9 +62,9 @@ The popup's two main buttons say what they do. The rest are icons: hover one, or
 
 8. To send one of those requests again, click a row — it opens straight into the **Repeater**. It holds the request as raw HTTP, built from what was seen: the method, the path with IDs filled in, the headers and a body skeleton from the parameter names. Edit anything and press **Send**, or ⌘/Ctrl + Enter. The response, with its status, headers, timing and body, appears beside it; each pane scrolls on its own. Both sides are colour-coded as you type: method, header names, query and cookie pairs, JSON, form and HTML bodies. A line that is not a valid header gets a red wavy underline, and every ‹redacted› value is marked in red so you can see what to fill in.
 
-   With no `Cookie` line, the request is sent with `credentials: 'include'`, so **Chrome attaches the cookies it already holds for that site** and the request goes out as the session you are signed in with. To replay as a *different* identity — an admin token, another user's JWT — type a `Cookie:` line yourself: the extension puts exactly that value on this one request (via a `declarativeNetRequest` session rule scoped to the target URL, removed right after) and sends it. Only the value you type is used; the extension never reads your cookie jar. `Host`, `Origin` and `Referer` stay the browser's to set. Any other auth header seen for the endpoint (`Authorization`, `X-CSRF-Token`, `X-Api-Key`, …) is listed as an editable line with its value blank — token values are never stored, so paste your own. `Content-Type`, `X-` and the rest are yours to edit too.
+   With no `Cookie` line, the request is sent with `credentials: 'include'`, so **the browser attaches the cookies it already holds for that site** and the request goes out as the session you are signed in with. To replay as a *different* identity — an admin token, another user's JWT — type a `Cookie:` line yourself: the extension puts exactly that value on this one request and sends it. In Chrome that is a `declarativeNetRequest` session rule scoped to the target URL, removed right after; in Firefox the headers of that one request are rewritten as it leaves. Only the value you type is used; the extension never reads your cookie jar. `Host`, `Origin` and `Referer` stay the browser's to set. Any other auth header seen for the endpoint (`Authorization`, `X-CSRF-Token`, `X-Api-Key`, …) is listed as an editable line with its value blank — token values are never stored, so paste your own. `Content-Type`, `X-` and the rest are yours to edit too.
 
-   Each endpoint keeps its own draft and its last response while the Dashboard is open; **Reset** rebuilds the request. Nothing a repeat sends or receives is written to the database, and repeats are not logged as traffic. `Set-Cookie` is not shown, because Chrome does not pass it to an extension. WebSocket endpoints cannot be replayed.
+   Each endpoint keeps its own draft and its last response while the Dashboard is open; **Reset** rebuilds the request. Nothing a repeat sends or receives is written to the database, and repeats are not logged as traffic. `Set-Cookie` is not shown, because the browser does not pass it to an extension. WebSocket endpoints cannot be replayed.
 
 ### Capture modes
 
@@ -54,6 +75,8 @@ The popup's two main buttons say what they do. The rest are icons: hover one, or
 | **Record every tab** (setting) | Record mode on every tab | Most complete | The banner stays up all the time. |
 
 Tabs and popups opened from a recorded tab, such as OAuth/SSO login windows, are recorded automatically.
+
+**In Firefox**, Record works differently, because Firefox has no debugger for extensions. It copies each script response as it streams to the page (`webRequest.filterResponseData`): the exact bytes, POST responses and one-time URLs, with no banner. What it cannot see is code that never came over the network as a script: `eval` / `new Function` and blob: code. Scripts that loaded before you pressed Record are not read back either, so keep "Reload the page" on. Inline `<script>` blocks are still captured from the page itself.
 
 **Scope** (Settings): enter `example.com, target.io` to capture only those sites and their subdomains. Leave it empty to capture everything.
 
@@ -79,14 +102,14 @@ JSCollector/<site>/
 ## Notes and limits
 
 - Everything is stored locally in the extension's IndexedDB. In the Dashboard, use the **✕** next to a site in the left sidebar to delete that site and its endpoints right away (no confirmation), or the trash button at the top right (**Clear everything**) to remove it.
-- Record can't attach to `chrome://` pages or the Chrome Web Store. It works alongside an open DevTools window.
-- Code you run in the DevTools console on a recorded tab is also captured, under `_dynamic/`.
+- Extensions can't capture the browser's own pages: `chrome://` pages and the Chrome Web Store, or `about:` pages and addons.mozilla.org in Firefox. In Chrome, Record works alongside an open DevTools window.
+- In Chrome, code you run in the DevTools console on a recorded tab is also captured, under `_dynamic/`.
 - Chunk names that are computed at runtime (`"chunk." + id + "." + hash[id] + ".js"`) can't be guessed. Visit those parts of the app to load them.
-- Requires Chrome 125 or later.
+- Requires Chrome 125 or later (or a Chromium browser on the same version), or Firefox 128 or later.
 
 ## Files
 
-- `background.js`: service worker. Handles Record (CDP), Passive (`webRequest`), the badge and export.
+- `background.js`: the background (a service worker in Chrome, an event page in Firefox). Handles Record (CDP in Chrome, `filterResponseData` in Firefox), Passive (`webRequest`), the badge and export.
 - `content.js`: DOM scan (`<script src>`, `<link>`, inline scripts, HTML regex sweep) plus a MutationObserver.
 - `lib/extract.js`: port of js.py's `htmlParser`/`extractUrls`, with patterns that are safe on large bundles.
 - `lib/endpoints.js`: endpoint discovery: turns live requests into endpoint records and scans scripts for API calls.
@@ -95,4 +118,12 @@ JSCollector/<site>/
 - `lib/recon.js`: Information gathering: scans captured text for hosts, IPs, emails, keys/secrets and credentials, and builds the report.
 - `lib/paths.js`, `lib/zip.js`, `lib/export.js`, `lib/db.js`, `lib/store.js`: storage, file naming and the ZIP writer.
 - `lib/dialog.js`: the confirmation dialog for **Clear everything** (instead of the browser's `confirm()`).
-- `popup.*`, `dashboard.*`, `offscreen.*`: the UI. Offscreen builds the ZIP, because service workers can't create blob URLs.
+- `popup.*`, `dashboard.*`, `offscreen.*`: the UI. Offscreen builds the ZIP in Chrome, because service workers can't create blob URLs; Firefox's background page builds it itself, so the Firefox package leaves offscreen out.
+- `manifest.json`: the Chrome manifest. `scripts/build.mjs` derives the Firefox one from it and writes both packages to `dist/`.
+- `.github/workflows/release.yml`: pushing a `v*` tag builds both packages and publishes them as a GitHub release. With `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` repository secrets (addons.mozilla.org → Developer Hub → Manage API Keys), it also has Mozilla sign the Firefox add-on, so it installs with one click.
+
+## Releasing
+
+1. Raise `version` in `manifest.json` and add a `## vX.Y.Z` section to `CHANGELOG.md`.
+2. Commit, then `git tag vX.Y.Z && git push origin main vX.Y.Z`.
+3. The release workflow checks that the tag matches the manifest, builds, and publishes the release with the changelog section as its notes.

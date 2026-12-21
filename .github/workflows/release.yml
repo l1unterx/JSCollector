@@ -1,0 +1,74 @@
+name: Release
+
+# Push a version tag (git tag v1.0.0 && git push origin v1.0.0) to build the
+# Chrome and Firefox packages and publish them as a GitHub release.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches manifest.json
+        run: |
+          version=$(node -p "require('./manifest.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match manifest.json version $version"
+            exit 1
+          fi
+
+      - name: Build
+        run: node scripts/build.mjs
+
+      # Optional. With AMO_JWT_ISSUER and AMO_JWT_SECRET set as repository secrets
+      # (addons.mozilla.org > Developer Hub > Manage API Keys), Mozilla signs the
+      # Firefox add-on as unlisted, so it installs in any Firefox with one click.
+      # Without them, the release carries the unsigned add-on.
+      - name: Sign the Firefox add-on
+        continue-on-error: true
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
+            echo "No AMO API keys set: publishing the unsigned Firefox add-on."
+            exit 0
+          fi
+          npx --yes web-ext@8 sign --channel=unlisted --source-dir=dist/firefox --artifacts-dir=dist/signed \
+            --api-key="$AMO_JWT_ISSUER" --api-secret="$AMO_JWT_SECRET"
+          cp dist/signed/*.xpi dist/JSCollector-firefox.xpi
+          touch dist/firefox-signed
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v want="v$version" '$1 == "##" { on = ($2 == want); next } on' CHANGELOG.md > notes.md
+          {
+            echo
+            echo '## Install'
+            echo
+            echo '**Chrome, Edge, Brave** (version 125 or later)'
+            echo '1. Download `JSCollector-chrome.zip` below and unzip it. Keep the folder: the browser runs the extension from it.'
+            echo '2. Open `chrome://extensions` and turn on **Developer mode** (top right).'
+            echo '3. Click **Load unpacked** and choose the unzipped folder.'
+            echo
+            echo '**Firefox** (version 128 or later)'
+            if [ -f dist/firefox-signed ]; then
+              echo '- Open `JSCollector-firefox.xpi` below in Firefox and click **Add**. It is signed by Mozilla and stays installed.'
+            else
+              echo '- This add-on is not signed by Mozilla, so release Firefox installs it only until it quits: open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and choose `JSCollector-firefox.xpi`.'
+              echo '- Firefox Developer Edition, Nightly and ESR can keep it: set `xpinstall.signatures.required` to `false` in `about:config`, then open the `.xpi`.'
+            fi
+            echo
+            echo 'The [README](https://github.com/'"$GITHUB_REPOSITORY"'#install) has the details.'
+          } >> notes.md
+          gh release create "$GITHUB_REF_NAME" dist/JSCollector-chrome.zip dist/JSCollector-firefox.xpi \
+            --title "JSCollector $GITHUB_REF_NAME" --notes-file notes.md

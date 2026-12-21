@@ -6,6 +6,9 @@ const send = (msg) => chrome.runtime.sendMessage({ target: 'bg', ...msg });
 let tab = null;
 let st = null;
 
+// Firefox has no debugger bar and no eval capture: swap in its wording.
+if (location.protocol === 'moz-extension:') document.querySelectorAll('[data-firefox]').forEach((el) => (el.textContent = el.dataset.firefox));
+
 function setMsg(text, cls = '') {
   $('msg').textContent = text;
   $('msg').className = 'msg ' + cls;
@@ -27,6 +30,8 @@ function render() {
   $('reload').disabled = rec;
   $('zip').disabled = !st.counts.scripts;
   if (st.site && !st.inScope) setMsg('This site is outside your scope (Settings), so nothing is captured.', 'err');
+  $('grant').hidden = st.hostAccess !== false;
+  if (st.hostAccess === false) setMsg('JSCollector is not allowed to read websites, so nothing is captured. Allow it, then reload the page.', 'err');
 
   const s = st.settings;
   $('s-passive').checked = s.passive;
@@ -83,6 +88,13 @@ async function zip(site) {
   setMsg(`Saved ${r.scripts} files (${formatBytes(r.bytes)}) to Downloads/${r.filename}`, 'ok');
 }
 $('zip').onclick = () => zip(st.site);
+
+// Must run straight from the click: browsers only show a permission prompt for a user action.
+$('grant').onclick = async () => {
+  const ok = await chrome.permissions.request({ origins: ['<all_urls>'] }).catch(() => false);
+  setMsg(ok ? 'Access allowed. Reload the page to start capturing.' : 'Access was not allowed.', ok ? 'ok' : 'err');
+  await refresh();
+};
 
 $('s-passive').onchange = (e) => saveSettings({ passive: e.target.checked });
 $('s-recordAll').onchange = (e) => saveSettings({ recordAll: e.target.checked });

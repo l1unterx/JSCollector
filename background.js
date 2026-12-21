@@ -1,11 +1,14 @@
-// JSCollector service worker.
+// JSCollector background: a service worker in Chrome, an event page in Firefox.
 //
 // Two capture paths for scripts (plus API endpoint logging, see "API endpoints in traffic"):
-//  1. RECORD (chrome.debugger / CDP) - exact bytes Chrome received for every
-//     script response (GET or POST, cookies, auth headers, one-time URLs), plus
-//     the source of every script V8 parses (inline, eval, new Function, blob:,
-//     scripts that loaded before you hit Record). Auto-attaches to iframes and
-//     workers, and to tabs/popups opened from a recorded tab (login flows).
+//  1. RECORD - exact bytes the browser received for every script response (GET
+//     or POST, cookies, auth headers, one-time URLs).
+//     Chrome: chrome.debugger / CDP, which also gives the source of every script
+//     V8 parses (inline, eval, new Function, blob:, scripts that loaded before
+//     you hit Record) and auto-attaches to iframes and workers.
+//     Firefox: webRequest.filterResponseData reads each script response as it
+//     streams to the page. No debugger exists there, so eval'd code is not seen.
+//     Both follow tabs/popups opened from a recorded tab (login flows).
 //  2. PASSIVE (webRequest) - logs every JS response in every tab and re-fetches
 //     it with your cookies. No debugger banner, but it is a second request.
 // A content script additionally grabs inline <script> blocks and JS URLs
@@ -13,9 +16,27 @@
 
 import * as db from './lib/db.js';
 import { endpointId, requestToEndpoint } from './lib/endpoints.js';
+import { buildEntries } from './lib/export.js';
 import { extractJsUrls } from './lib/extract.js';
 import { fetchAndStore, storeBody } from './lib/store.js';
 import { inScope, isHttpUrl, isJsMime, isJsPath, limiter, parseScope, siteOf, sleep, timestamp } from './lib/util.js';
+import { createZip } from './lib/zip.js';
+
+/* ---------------------------------------------------------- browser support */
+
+// Chrome records with chrome.debugger and builds ZIPs in an offscreen document.
+// Firefox has neither: it records by reading script responses as they stream
+// in, and its background page has a DOM, so it builds the ZIP itself.
+const IS_FIREFOX = chrome.runtime.getURL('').startsWith('moz-extension:');
+const HAS_DEBUGGER = typeof chrome.debugger?.attach === 'function';
+const HAS_OFFSCREEN = typeof chrome.offscreen?.createDocument === 'function';
+const ffWebRequest = IS_FIREFOX ? globalThis.browser?.webRequest : null;
+const CAN_STREAM = typeof ffWebRequest?.filterResponseData === 'function';
+
+/** Who started a request: Chrome says it in `initiator`, Firefox in `originUrl`. */
+const initiatorOf = (d) => d.initiator || d.originUrl || '';
+/** Our own re-fetches and repeats, and other extensions' requests. */
+const fromExtension = (d) => /^(?:chrome|moz)-extension:/.test(initiatorOf(d));
 
 /* ------------------------------------------------------------------ settings */
 
@@ -169,6 +190,15 @@ async function startRecording(tabId, { reload = false } = {}) {
     return { ok: true, already: true };
   }
   const target = { tabId };
+  if (!HAS_DEBUGGER) {
+    if (!CAN_STREAM) throw new Error('This browser gives extensions no way to record a tab. Passive capture still works.');
+    await chrome.tabs.get(tabId); // throws for a tab that has closed
+    recording.set(tabId, newTabState());
+    persistRecording();
+    refreshBadge(tabId);
+    if (reload) await chrome.tabs.reload(tabId, { bypassCache: true });
+    return { ok: true };
+  }
   try {
     await chrome.debugger.attach(target, '1.3');
   } catch (e) {
@@ -198,7 +228,7 @@ async function startRecording(tabId, { reload = false } = {}) {
 async function stopRecording(tabId) {
   recording.delete(tabId);
   persistRecording();
-  await chrome.debugger.detach({ tabId }).catch(() => {});
+  if (HAS_DEBUGGER) await chrome.debugger.detach({ tabId }).catch(() => {});
   refreshBadge(tabId);
 }
 
@@ -229,7 +259,7 @@ async function setupSession(target, isChild) {
   }
 }
 
-chrome.debugger.onDetach.addListener((source, reason) => {
+chrome.debugger?.onDetach.addListener((source, reason) => {
   if (source.tabId == null || !recording.has(source.tabId)) return;
   recording.delete(source.tabId);
   persistRecording();
@@ -241,7 +271,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   }
 });
 
-chrome.debugger.onEvent.addListener((source, method, params) => {
+chrome.debugger?.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId;
   const st = recording.get(tabId);
   if (!st) return;
@@ -370,6 +400,71 @@ async function onScriptParsed(sess, tabId, p) {
   });
 }
 
+/* ------------------------------------------- RECORD on Firefox: StreamFilter */
+
+// Each script response in a recorded tab is copied as it streams to the page:
+// the exact bytes, POST responses and one-time URLs included, with no second
+// request. Inline <script> blocks come from the content script, as in passive
+// mode. The listener blocks only long enough to attach the filter.
+const STREAM_MAX = 64 * 1024 * 1024;
+let booted = false;
+ready.then(() => (booted = true));
+
+function onRecordedHeaders(d) {
+  // Woken by this very request: wait until we know which tabs are recording.
+  if (!booted) return ready.then(() => onRecordedHeaders(d) || {});
+  const st = recording.get(d.tabId);
+  if (!st || fromExtension(d) || !isHttpUrl(d.url)) return;
+  if (d.statusCode >= 400 || (d.statusCode >= 300 && d.statusCode !== 304)) return; // errors and redirects carry no script
+  const ct = header(d.responseHeaders, 'content-type');
+  const looksJs = d.type === 'script' || isJsMime(ct) || (isJsPath(d.url) && (!ct || /text\/plain|octet-stream/i.test(ct)));
+  if (!looksJs) return;
+  st.jsUrls.add(d.url);
+  const topUrl = tabUrls.get(d.tabId) || '';
+  let filter;
+  try {
+    filter = ffWebRequest.filterResponseData(d.requestId);
+  } catch {
+    return;
+  }
+  const chunks = [];
+  let size = 0;
+  filter.ondata = (e) => {
+    filter.write(e.data); // the page gets every byte, unchanged
+    size += e.data.byteLength;
+    if (size <= STREAM_MAX) chunks.push(e.data);
+  };
+  filter.onstop = () => {
+    filter.close();
+    if (size && size <= STREAM_MAX) saveStreamed(d, topUrl, ct, new Blob(chunks));
+    else if (size) streamMissed(d, topUrl, ct);
+  };
+  filter.onerror = () => streamMissed(d, topUrl, ct);
+}
+
+async function saveStreamed(d, topUrl, ct, blob) {
+  topUrl = topUrl || (await topUrlOf(d.tabId));
+  const site = siteOf(topUrl);
+  if (!site || !inScope(site, scope)) return;
+  const text = await blob.text();
+  if (!text) return;
+  recording.get(d.tabId)?.bodyUrls.add(d.url);
+  await save({ site, url: d.url, pageUrl: topUrl, kind: 'external', via: 'stream', method: d.method, status: d.statusCode, mime: ct, body: text });
+}
+
+/** The stream could not be read (too big, or cut off): list the URL and fetch it again. */
+async function streamMissed(d, topUrl, ct) {
+  topUrl = topUrl || (await topUrlOf(d.tabId));
+  const site = siteOf(topUrl);
+  if (!site || !inScope(site, scope)) return;
+  await db.addUrls(site, [{ url: d.url, kind: 'external', via: 'stream', method: d.method, status: d.statusCode, mime: ct, pageUrl: topUrl }]);
+  if (d.method === 'GET') queueFetch(site, d.url, topUrl, ct);
+}
+
+if (CAN_STREAM) {
+  ffWebRequest.onHeadersReceived.addListener(onRecordedHeaders, { urls: ['<all_urls>'], types: ['script', 'xmlhttprequest', 'other'] }, ['blocking', 'responseHeaders']);
+}
+
 /* -------------------------------------------------------- PASSIVE: webRequest */
 
 const recentFetch = new Map(); // `${site}|${url}` -> time of last re-fetch
@@ -395,7 +490,7 @@ function header(headers, name) {
 
 chrome.webRequest.onCompleted.addListener(
   (d) => {
-    if (d.initiator && d.initiator.startsWith('chrome-extension://')) return; // our own re-fetches
+    if (fromExtension(d)) return; // our own re-fetches
     if (!isHttpUrl(d.url) || d.statusCode >= 400 || !d.statusCode) return;
     const ct = header(d.responseHeaders, 'content-type');
     const looksJs = d.type === 'script' || isJsMime(ct) || (isJsPath(d.url) && !/html|json|css|image|font/i.test(ct));
@@ -409,9 +504,9 @@ chrome.webRequest.onCompleted.addListener(
 async function onPassiveScript(d, ct) {
   await ready;
   if (!settings.passive) return;
-  if (d.tabId >= 0 && recording.has(d.tabId)) return; // the debugger already has the exact bytes
-  const topUrl = d.tabId >= 0 ? await topUrlOf(d.tabId) : d.initiator || '';
-  const site = siteOf(topUrl) || siteOf(d.initiator || '');
+  if (d.tabId >= 0 && recording.has(d.tabId)) return; // the recorder already has the exact bytes
+  const topUrl = d.tabId >= 0 ? await topUrlOf(d.tabId) : initiatorOf(d);
+  const site = siteOf(topUrl) || siteOf(initiatorOf(d));
   if (!site || !inScope(site, scope)) return;
   await db.addUrls(site, [{ url: d.url, kind: 'external', via: 'network', method: d.method, status: d.statusCode, mime: ct, pageUrl: topUrl }]);
   bumpBadge(site);
@@ -430,7 +525,8 @@ async function onPassiveScript(d, ct) {
 // as an endpoint with its parameters (query, body, path IDs, custom headers).
 // Pieces of one request arrive in three events, joined by requestId; writes are
 // buffered and merged into IndexedDB about once a second.
-const EP_TYPES = ['xmlhttprequest', 'ping', 'websocket', 'main_frame', 'sub_frame'];
+// sendBeacon is a 'ping' in Chrome and a 'beacon' in Firefox.
+const EP_TYPES = ['xmlhttprequest', 'ping', 'websocket', 'main_frame', 'sub_frame', ...(IS_FIREFOX ? ['beacon'] : [])];
 const epPending = new Map(); // requestId -> { url, method, type, tabId, initiator, requestBody, headers, t }
 const epQueue = new Map(); // endpoint id -> [observation]
 let epQueued = 0;
@@ -438,7 +534,7 @@ let epTimer = null;
 
 chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
-    if (d.initiator && d.initiator.startsWith('chrome-extension://')) return; // our own fetches, other extensions
+    if (fromExtension(d)) return; // our own fetches, other extensions
     if ((d.type === 'main_frame' || d.type === 'sub_frame') && d.method === 'GET') return; // page loads; form POSTs stay
     if (!/^(?:https?|wss?):/i.test(d.url)) return;
     if (epPending.has(d.requestId)) return; // a redirect: keep the request the page actually made
@@ -448,7 +544,8 @@ chrome.webRequest.onBeforeRequest.addListener(
     }
     let body = d.requestBody;
     if (body && body.raw) body = { raw: body.raw.map((r) => (r.bytes ? { bytes: r.bytes.slice(0, 65536) } : r)) }; // don't hold big uploads
-    epPending.set(d.requestId, { url: d.url, method: d.method, type: d.type, tabId: d.tabId, initiator: d.initiator || '', requestBody: body, t: Date.now() });
+    const type = d.type === 'beacon' ? 'ping' : d.type;
+    epPending.set(d.requestId, { url: d.url, method: d.method, type, tabId: d.tabId, initiator: initiatorOf(d), requestBody: body, t: Date.now() });
   },
   { urls: ['<all_urls>'], types: EP_TYPES },
   ['requestBody']
@@ -523,9 +620,9 @@ async function onDomScan(msg, sender) {
   return { ok: true };
 }
 
-/* --------------------------------------------------------- ZIP via offscreen */
+/* ---------------------------------------------- ZIP: offscreen, or in place */
 
-const pendingBlobs = new Map(); // downloadId -> blob URL living in the offscreen doc
+const pendingBlobs = new Map(); // downloadId -> blob URL (in the offscreen doc on Chrome)
 let offscreenCreating = null;
 let exportsRunning = 0;
 
@@ -553,18 +650,33 @@ async function askOffscreen(msg) {
 }
 
 async function maybeCloseOffscreen() {
-  if (exportsRunning || pendingBlobs.size) return;
+  if (!HAS_OFFSCREEN || exportsRunning || pendingBlobs.size) return;
   await chrome.offscreen.closeDocument().catch(() => {});
+}
+
+/** A blob: URL of the site's ZIP. A Chrome service worker cannot make one, so the offscreen page does. */
+async function zipUrl(site) {
+  if (HAS_OFFSCREEN) {
+    await ensureOffscreen();
+    return askOffscreen({ target: 'offscreen', type: 'build-zip', site });
+  }
+  const { entries, scripts, bytes, folder } = await buildEntries(site);
+  const url = URL.createObjectURL(new Blob(createZip(entries), { type: 'application/zip' }));
+  return { url, scripts, bytes, folder };
+}
+
+function revokeZipUrl(url) {
+  if (HAS_OFFSCREEN) chrome.runtime.sendMessage({ target: 'offscreen', type: 'revoke', url }).catch(() => {});
+  else URL.revokeObjectURL(url);
 }
 
 async function exportZip(site) {
   exportsRunning++;
   try {
-    await ensureOffscreen();
-    const res = await askOffscreen({ target: 'offscreen', type: 'build-zip', site });
+    const res = await zipUrl(site);
     if (!res || res.error) throw new Error(res?.error || 'Could not build ZIP');
     if (!res.scripts) {
-      chrome.runtime.sendMessage({ target: 'offscreen', type: 'revoke', url: res.url }).catch(() => {});
+      revokeZipUrl(res.url);
       return { ok: false, error: 'Nothing captured for this site yet.' };
     }
     const filename = `JSCollector/${res.folder}_${timestamp()}.zip`;
@@ -582,7 +694,7 @@ chrome.downloads.onChanged.addListener((d) => {
   if (d.state.current !== 'complete' && d.state.current !== 'interrupted') return;
   const url = pendingBlobs.get(d.id);
   pendingBlobs.delete(d.id);
-  chrome.runtime.sendMessage({ target: 'offscreen', type: 'revoke', url }).catch(() => {});
+  revokeZipUrl(url);
   setTimeout(maybeCloseOffscreen, 1000);
 });
 
@@ -601,6 +713,8 @@ async function status(tabId) {
     recordingTabs: recording.size,
     attachable: isHttpUrl(url),
     inScope: inScope(site, scope),
+    // Firefox lets people switch off "access your data for all websites"; nothing is captured then.
+    hostAccess: await chrome.permissions.contains({ origins: ['<all_urls>'] }).catch(() => true),
     counts: {
       scripts: withBody.length,
       bytes: withBody.reduce((n, r) => n + (r.size || 0), 0),
@@ -642,11 +756,32 @@ function decodeBody(buf, contentType) {
 }
 
 // fetch() refuses to set a Cookie header. When the user types one into the
-// Repeater, carry exactly that value on this one request with a session rule
-// scoped to the target URL, then drop the rule. The value is only what the user
-// typed; nothing is read from the cookie jar.
+// Repeater, carry exactly that value on this one request, then stop. Chrome
+// does it with a session rule scoped to the target URL; Firefox, which keeps
+// blocking webRequest, rewrites the headers of that one request. The value is
+// only what the user typed; nothing is read from the cookie jar.
 const INJECT_RULE_ID = 1;
+let injectFor = null; // Firefox: { url, inject } for the repeat in flight
+
+if (CAN_STREAM) {
+  ffWebRequest.onBeforeSendHeaders.addListener(
+    (d) => {
+      if (!injectFor || d.tabId !== -1 || d.url !== injectFor.url || !fromExtension(d)) return;
+      const names = new Set(injectFor.inject.map(([n]) => n.toLowerCase()));
+      const requestHeaders = d.requestHeaders.filter((h) => !names.has(h.name.toLowerCase()));
+      for (const [name, value] of injectFor.inject) if (name && value !== '') requestHeaders.push({ name, value });
+      return { requestHeaders };
+    },
+    { urls: ['<all_urls>'], types: ['xmlhttprequest'] },
+    ['blocking', 'requestHeaders']
+  );
+}
+
 async function setInjectRule(url, inject) {
+  if (CAN_STREAM) {
+    injectFor = { url, inject };
+    return;
+  }
   const requestHeaders = inject
     .filter(([name]) => name)
     .map(([name, value]) => (value === '' ? { header: name, operation: 'remove' } : { header: name, operation: 'set', value }));
@@ -655,7 +790,10 @@ async function setInjectRule(url, inject) {
     addRules: [{ id: INJECT_RULE_ID, priority: 1, action: { type: 'modifyHeaders', requestHeaders }, condition: { urlFilter: url, tabIds: [-1] } }],
   });
 }
-const clearInjectRule = () => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [INJECT_RULE_ID] }).catch(() => {});
+async function clearInjectRule() {
+  if (CAN_STREAM) injectFor = null;
+  else await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [INJECT_RULE_ID] }).catch(() => {});
+}
 
 async function repeat(msg) {
   const { method = 'GET', url, headers = [], body = '', follow = true, inject = [] } = msg;
@@ -669,7 +807,7 @@ async function repeat(msg) {
   try {
     init.headers = new Headers(headers);
   } catch (e) {
-    return { ok: false, error: `Chrome rejected a header: ${e.message}` };
+    return { ok: false, error: `The browser rejected a header: ${e.message}` };
   }
   if (body && method !== 'GET' && method !== 'HEAD') init.body = body;
   const injecting = Array.isArray(inject) && inject.length > 0;

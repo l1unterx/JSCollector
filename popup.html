@@ -36,7 +36,8 @@
     .reload { padding: 0 2px; align-items: center; }
     .reload input { margin: 0; }
     .hint { margin: -4px 2px 0; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
-    body:has(#settings:not([hidden])) .hint { display: none; } /* keep the popup under Chrome's 600px limit */
+    body:has(#settings:not([hidden])) .hint { display: none; } /* keep the popup under the 600px popup limit */
+    .grant { width: 100%; }
 
     .msg { padding: 9px 12px; border-radius: var(--r-ctl); font-size: 12px; line-height: 1.45; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.09); animation: fade-in 0.2s ease-out; }
     .msg:empty { display: none; }
@@ -68,8 +69,8 @@
   </header>
 
   <section id="settings" class="settings glass" hidden>
-    <label class="check"><input type="checkbox" class="switch" id="s-passive"><span>Passive capture on every tab<span class="desc">Logs every JS response and fetches it again with your cookies. No debugger bar.</span></span></label>
-    <label class="check"><input type="checkbox" class="switch" id="s-recordAll"><span>Record every tab<span class="desc">Attaches the debugger to all tabs. Most complete capture.</span></span></label>
+    <label class="check"><input type="checkbox" class="switch" id="s-passive"><span>Passive capture on every tab<span class="desc" data-firefox="Logs every JS response and fetches it again with your cookies.">Logs every JS response and fetches it again with your cookies. No debugger bar.</span></span></label>
+    <label class="check"><input type="checkbox" class="switch" id="s-recordAll"><span>Record every tab<span class="desc" data-firefox="Records every tab as it loads. Most complete capture.">Attaches the debugger to all tabs. Most complete capture.</span></span></label>
     <label class="check"><input type="checkbox" class="switch" id="s-popups"><span>Also record tabs and popups opened from a recorded tab<span class="desc">Covers OAuth/SSO login flows.</span></span></label>
     <div class="scope">
       <label for="s-scope">Scope<span class="desc">Only capture these sites and their subdomains. Leave empty to capture every site.</span></label>
@@ -86,12 +87,14 @@
     </div>
   </div>
 
+  <button id="grant" class="primary grant" hidden>Allow access to all websites</button>
+
   <div class="actions">
     <button id="record" class="rec" aria-label="Start recording this tab"><svg class="ico i-play"><use href="#i-play"/></svg><svg class="ico i-pause"><use href="#i-pause"/></svg><span id="record-label">Record this tab</span></button>
     <button id="zip" class="primary"><svg class="ico"><use href="#i-download"/></svg>Download ZIP</button>
   </div>
   <label class="check reload"><input type="checkbox" class="switch" id="reload" checked> Reload the page when recording starts</label>
-  <div class="hint">Record uses Chrome's debugger to save the exact bytes of every script, including POST and authenticated responses, plus inline and eval'd code. Chrome shows a "debugging this browser" bar while it runs.</div>
+  <div class="hint" data-firefox="Record saves the exact bytes of every script as Firefox receives it, including POST and authenticated responses, plus inline scripts. Code run through eval is not visible in Firefox.">Record uses Chrome's debugger to save the exact bytes of every script, including POST and authenticated responses, plus inline and eval'd code. Chrome shows a "debugging this browser" bar while it runs.</div>
 
   <div id="msg" class="msg"></div>
 

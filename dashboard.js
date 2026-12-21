@@ -836,7 +836,7 @@ function showResponse(res, sent) {
     stat.textContent = 'Redirect';
     stat.className = 's3';
     meta.textContent = ` · ${res.ms} ms`;
-    L.plain('').plain('The server answered with a redirect. "Follow redirects" is off, and Chrome hides the status and Location of a redirect it is told not to follow.', 'note');
+    L.plain('').plain('The server answered with a redirect. "Follow redirects" is off, and the browser hides the status and Location of a redirect it is told not to follow.', 'note');
   } else {
     stat.textContent = `${res.status} ${res.statusText || ''}`.trim();
     stat.className = `s${String(res.status)[0] || 'err'}`;
@@ -850,7 +850,7 @@ function showResponse(res, sent) {
     else if (res.binary) L.plain(res.body, 'note');
     else L.body(prettyBody(res), ct);
     if (res.truncated) L.plain('').plain(`… shown up to 512 KB of ${formatBytes(res.bytes)}.`, 'note');
-    L.plain('').plain('Chrome does not pass Set-Cookie to an extension, so it is not listed above.', 'note');
+    L.plain('').plain('The browser does not pass Set-Cookie to an extension, so it is not listed above.', 'note');
   }
   pre.dataset.full = L.text;
   pre.classList.remove('idle');
@@ -872,7 +872,7 @@ async function sendRepeat() {
   try {
     const res = (await send({ type: 'repeat', method: p.method, url: p.url, headers: p.headers, body: p.body, inject: p.inject, follow: $('rp-follow').checked })) || {
       ok: false,
-      error: 'The extension did not answer. Open chrome://extensions and reload it.',
+      error: `The extension did not answer. Open ${location.protocol === 'moz-extension:' ? 'about:addons' : 'chrome://extensions'} and reload it.`,
     };
     results.set(key, { result: res, sent });
     if (repRow && repRow.key === key) showResponse(res, sent);
