@@ -697,6 +697,20 @@ function clearResponse(why) {
       : 'Send (or \u2318/Ctrl + Enter) replays this request.\n\nWith no Cookie line, the browser attaches the cookies it already holds for this site, so it goes out as the session you are signed in with. Type your own Cookie line to replay as a different token \u2014 only the value you type is sent, scoped to this one request. Host, Origin and Referer stay the browser\u2019s to set.\n\nAnything shown as \u2039redacted\u203a was never stored: fill those in yourself.';
 }
 
+/** Indent a JSON response body so it is readable; leave anything else as-is. */
+function prettyBody(res) {
+  const body = res.body || '';
+  if (!body) return '(empty body)';
+  if (res.binary || res.truncated) return body; // a note, or a clipped body that will not parse
+  const ct = (res.headers.find(([k]) => k.toLowerCase() === 'content-type') || [])[1] || '';
+  if (!/\bjson\b|\+json/i.test(ct)) return body;
+  try {
+    return JSON.stringify(JSON.parse(body), null, 2);
+  } catch {
+    return body; // not valid JSON despite the header
+  }
+}
+
 function showResponse(res, sent) {
   const stat = $('rp-stat');
   const meta = $('rp-meta');
@@ -721,7 +735,7 @@ function showResponse(res, sent) {
     if (res.redirected) L.push(`(redirected to ${res.finalUrl})`);
     L.push('');
     for (const [k, v] of res.headers) L.push(`${k}: ${v}`);
-    L.push('', res.body || '(empty body)');
+    L.push('', prettyBody(res));
     if (res.truncated) L.push('', `… shown up to 512 KB of ${formatBytes(res.bytes)}.`);
     L.push('', 'Chrome does not pass Set-Cookie to an extension, so it is not listed above.');
   }
