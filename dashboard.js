@@ -1,6 +1,7 @@
 import * as db from './lib/db.js';
 import { confirmDialog } from './lib/dialog.js';
 import { combineEndpoints, extractEndpoints, isSameSite } from './lib/endpoints.js';
+import { gather, reconReport, paramNames } from './lib/recon.js';
 import { buildRequest, originOf, parseRequest } from './lib/raw.js';
 import { scriptPath } from './lib/paths.js';
 import { fetchAndStore } from './lib/store.js';
@@ -134,6 +135,8 @@ function mountDetail() {
   $('v-endpoints').onclick = () => setView('endpoints');
   $('f-src').onchange = $('f-own').onchange = () => renderEndpoints();
   $('ep-copy').onclick = copyEndpoints;
+  $('ep-info').onclick = infoGather;
+  $('ep-params').onclick = grabParams;
   applyView();
   $('d-zip').onclick = () => zip(current);
   $('d-fetch').onclick = () => fetchMissing(current, false);
@@ -787,6 +790,57 @@ async function copyEndpoints() {
   } catch (e) {
     status(`Copy failed: ${e.message}`, 'err');
   }
+}
+
+/** A filesystem-safe base name for this site's downloads. */
+const fileBase = () => (current || 'site').replace(/[^\w.-]+/g, '_');
+
+/** Save text as a file from the page (no network, no downloads permission). */
+function downloadText(filename, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Show plain text in the preview pane (reused for the recon report). */
+function showReport(title, text) {
+  hideRepeater(); // back to the code pane, not the repeater
+  document.querySelectorAll('#ep-rows tr.sel').forEach((el) => el.classList.remove('sel'));
+  epSel = null;
+  $('preview').classList.add('open', 'wide');
+  $('p-title').textContent = title;
+  const code = $('p-code');
+  code.hidden = false;
+  code.dataset.full = text;
+  code.textContent = text;
+  code.scrollTop = 0;
+  copyWrap().hidden = false;
+}
+
+/** Scan the downloaded JS (and seen endpoints) for recon artifacts. */
+async function infoGather() {
+  if (!current) return;
+  status('Gathering information…');
+  await ensureBodies();
+  const sources = rows.filter((r) => r.hasBody && bodyCache.get(r.id)).map((r) => ({ file: scriptLabel(r), body: bodyCache.get(r.id) }));
+  if (epRows.length) sources.push({ file: '(endpoints seen in traffic)', body: epRows.map((r) => `${r.origin}${r.path}`).join('\n') });
+  const found = gather(sources, current);
+  showReport(`Information gathering — ${current}`, reconReport(found));
+  const n = found.hostsNew.length + found.ips.length + found.emails.length + found.secrets.length + found.passwords.length + found.usernames.length + found.otherSecrets.length;
+  status(n ? `${n} findings · ${found.hostsNew.length} new hosts, ${found.secrets.length} keys, ${found.passwords.length + found.usernames.length} creds — Copy to save` : 'No recon artifacts found', n ? 'ok' : '');
+}
+
+/** Download every distinct parameter name across the shown endpoints. */
+function grabParams() {
+  const names = paramNames(visibleEndpoints());
+  if (!names.length) return status('No parameters to export', 'err');
+  downloadText(`${fileBase()}-params.txt`, names.join('\n') + '\n');
+  status(`Downloaded ${names.length} parameter names to ${fileBase()}-params.txt`, 'ok');
 }
 
 /* ---------------------------------------------------------------- actions */

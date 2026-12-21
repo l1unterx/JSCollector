@@ -32,7 +32,12 @@ Every button is an icon. Hover one, or tab to it, to see its name. Numbers on a 
    - **Traffic**: every fetch, XHR, `sendBeacon`, WebSocket and form POST the pages made while Passive capture or Record was on. For each one you get the method, the URL with IDs collapsed (`/users/42` becomes `/users/{id}`), and every query, body (JSON or form, nested keys as `user.email`), path and custom-header parameter, with up to 3 example values and the status codes seen.
    - **JS**: calls found in the captured scripts, such as `fetch()`, XHR `.open()`, axios/jQuery `.get()`/`.post()`, `{ url, method }` objects, `WebSocket`, `EventSource`, `sendBeacon`, and quoted paths that look like an API (`/api/…`, `/v2/…`, `/graphql`, `.php`). Methods, query names and path variables are reliable. Body keys are found only when the object is written next to the call, such as `JSON.stringify({ a, b })`. A `?` method means the path was found as a plain string.
 
-   Click a row to see every parameter with its examples, the last request, and the code where it was found. The search box filters by path or parameter name. The copy button copies the endpoints shown, one per line. Some values are never stored and show as `‹redacted›`: parameters named like passwords, tokens, keys, sessions or CSRF; JWT and bearer values; and token or hash segments in paths.
+   Click a row to replay it in the **Repeater**. The search box filters by path or parameter name. Three buttons sit at the right of the bar:
+   - **Copy** — the endpoints shown, one per line.
+   - **Information gathering** (magnifier) — scans the downloaded JS and the endpoints for recon leads: new / external hosts, IP addresses, emails, API keys and secrets (AWS, Google, GitHub, Stripe, Slack, JWTs, private keys, …), and hardcoded usernames and passwords. The report opens in the preview pane; **Copy source** saves it. Matches are regex-based — leads to verify, not proof — and nothing is fetched, stored or sent.
+   - **Download parameter wordlist** (download) — every distinct parameter name across the endpoints shown, saved as `<site>-params.txt` for fuzzing.
+
+   Some values are never stored and show as `‹redacted›`: parameters named like passwords, tokens, keys, sessions or CSRF; JWT and bearer values; and token or hash segments in paths.
 
 8. To send one of those requests again, click a row — it opens straight into the **Repeater**. It holds the request as raw HTTP, built from what was seen: the method, the path with IDs filled in, the headers and a body skeleton from the parameter names. Edit anything and press **Send**, or ⌘/Ctrl + Enter. The response, with its status, headers, timing and body, appears beside it; each pane scrolls on its own.
 
@@ -86,6 +91,7 @@ JSCollector/<site>/
 - `lib/extract.js`: port of js.py's `htmlParser`/`extractUrls`, with patterns that are safe on large bundles.
 - `lib/endpoints.js`: endpoint discovery: turns live requests into endpoint records and scans scripts for API calls.
 - `lib/raw.js`: the Repeater's raw HTTP text: builds a request from an endpoint and parses an edited one back.
+- `lib/recon.js`: Information gathering: scans captured text for hosts, IPs, emails, keys/secrets and credentials, and builds the report.
 - `lib/paths.js`, `lib/zip.js`, `lib/export.js`, `lib/db.js`, `lib/store.js`: storage, file naming and the ZIP writer.
 - `lib/dialog.js`: the confirmation dialog for **Clear everything** (instead of the browser's `confirm()`).
 - `popup.*`, `dashboard.*`, `offscreen.*`: the UI. Offscreen builds the ZIP, because service workers can't create blob URLs.
